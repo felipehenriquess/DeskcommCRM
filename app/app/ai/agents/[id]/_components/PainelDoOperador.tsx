@@ -30,6 +30,9 @@ import type { Provider } from "@/hooks/ai/useCredentials";
 interface Props {
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
+  /** Organizar o card também quando uma pessoa atende (9242). Desligado por padrão. */
+  organizarComAtendimentoHumano: boolean;
+  onOrganizarComAtendimentoHumanoChange: (v: boolean) => void;
   /** "" = herda o modelo do Conversador. */
   model: string;
   onModelChange: (v: string) => void;
@@ -167,6 +170,28 @@ export function PainelDoOperador(props: Props) {
 
       {props.enabled ? (
         <>
+          <Card className="space-y-3 p-4">
+            <div className="flex items-start gap-3">
+              <Switch
+                id="organizar_com_atendimento_humano"
+                data-testid="operador-atendimento-humano"
+                checked={props.organizarComAtendimentoHumano}
+                onCheckedChange={props.onOrganizarComAtendimentoHumanoChange}
+                disabled={desabilitado}
+              />
+              <div className="space-y-1">
+                <Label htmlFor="organizar_com_atendimento_humano" className="text-sm font-medium">
+                  {t("Organizar o card também quando uma pessoa atende")}
+                </Label>
+                <p data-testid="operador-atendimento-humano-ajuda" className="text-xs text-muted-foreground">
+                  {t(
+                    "Ligado, o assistente continua movendo o card de etapa, aplicando marcadores e preenchendo campos mesmo quando uma pessoa assumiu a conversa ou respondeu pelo celular. Ele nunca envia mensagem ao cliente e não abre aviso na Central. Desligado, o card de quem uma pessoa atende fica por conta dela.",
+                  )}
+                </p>
+              </div>
+            </div>
+          </Card>
+
           <Card className="space-y-2 p-4">
             <h3 className="text-sm font-medium">{t("A inteligência que ele usa para organizar")}</h3>
             <p className="text-xs text-muted-foreground">

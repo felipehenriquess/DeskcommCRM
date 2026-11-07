@@ -90,6 +90,7 @@ function buildFieldChanges(a: AgentVersionRow, b: AgentVersionRow): FieldChange[
     ["handoff_tool_enabled", "handoff_tool_enabled"],
     ["handoff_legal_enabled", "handoff_legal_enabled"],
     ["image_vision_enabled", "image_vision_enabled"],
+    ["organizar_com_atendimento_humano", "organizar_com_atendimento_humano"],
     ["cases_enabled", "cases_enabled"],
     ["split_messages", "split_messages"],
     ["split_max_chars", "split_max_chars"],

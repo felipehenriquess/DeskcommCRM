@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
+import { checarAtendimentoHumano, checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
 import type { ActionCtx } from "@/lib/automation/types";
 
 /**
@@ -156,5 +156,114 @@ describe("checarGuardasDeContato", () => {
     };
     const r = checarGuardasDeContato(ctx);
     expect(r).toEqual({ ok: true, contact: { id: "c1", phone_number: "+5511999999999" } });
+  });
+});
+
+
+/**
+ * MOVER O CARD NÃO PODE DISPARAR AUTOMAÇÃO POR CIMA DE QUEM ATENDE.
+ *
+ * Com a chave `organizar_com_atendimento_humano` do agente ligada, o Operador move o card de
+ * etapa enquanto uma pessoa conversa. Se uma regra de `lead.stage_changed` manda mensagem ao
+ * cliente, ela falaria POR CIMA do atendente. A guarda recusa o envio quando as DUAS condições
+ * valem: o evento é uma mudança de etapa feita por um agente de IA (`actor_type: ai_agent`) e o
+ * contato está em atendimento humano agora (`force_human`, `ai_opt_out` ou conversa silenciada).
+ *
+ * Não muda o resto: etapa movida por uma PESSOA, por integração (token) ou pelo próprio motor
+ * dispara a automação como sempre; e contato sem atendimento humano também.
+ */
+function bancoDeMentira(opts: { contato?: Record<string, unknown> | null; conversasSilenciadas?: number } = {}) {
+  const consultas: Array<{ tabela: string; filtros: Array<[string, ...unknown[]]> }> = [];
+  const from = (tabela: string) => {
+    const filtros: Array<[string, ...unknown[]]> = [];
+    const q: Record<string, unknown> = {};
+    const encadeia = (nome: string) => (...a: unknown[]) => {
+      filtros.push([nome, ...a]);
+      return q;
+    };
+    for (const m of ["select", "eq", "gt", "not", "limit"]) q[m] = encadeia(m);
+    q.maybeSingle = async () => {
+      consultas.push({ tabela, filtros });
+      return { data: opts.contato ?? null, error: null };
+    };
+    q.then = (resolve: (v: unknown) => unknown) => {
+      consultas.push({ tabela, filtros });
+      const n = opts.conversasSilenciadas ?? 0;
+      return Promise.resolve({ data: Array.from({ length: n }, (_, i) => ({ id: `conv-${i}` })), error: null }).then(resolve);
+    };
+    return q;
+  };
+  return { admin: { from } as unknown as ActionCtx["admin"], consultas };
+}
+
+function ctxDeEtapa(
+  admin: ActionCtx["admin"],
+  metadata: Record<string, unknown>,
+  eventType = "lead.stage_changed",
+): ActionCtx {
+  return {
+    admin,
+    organizationId: "org-1",
+    ruleId: "rule-1",
+    ruleName: "regra de teste",
+    event: { event_type: eventType, metadata } as unknown as ActionCtx["event"],
+    context: { contact: { id: "c1", phone_number: "+5511999999999" } },
+    requestId: "req-1",
+  };
+}
+
+describe("checarAtendimentoHumano — card movido pela IA sobre quem uma pessoa atende", () => {
+  const POR_IA = { actor_type: "ai_agent", actor_id: "run-1" };
+
+  it("CONTROLE POSITIVO — etapa movida pela IA com force_human: RECUSA", async () => {
+    const { admin } = bancoDeMentira({ contato: { force_human: true, ai_opt_out: false } });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA))).toEqual({ ok: false, reason: "atendimento_humano" });
+  });
+
+  it("etapa movida pela IA com ai_opt_out (sempre atendimento humano): RECUSA", async () => {
+    const { admin } = bancoDeMentira({ contato: { force_human: false, ai_opt_out: true } });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA))).toEqual({ ok: false, reason: "atendimento_humano" });
+  });
+
+  it("etapa movida pela IA com conversa silenciada (bot_silenced_until no futuro): RECUSA", async () => {
+    const { admin, consultas } = bancoDeMentira({ contato: { force_human: false, ai_opt_out: false }, conversasSilenciadas: 1 });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA))).toEqual({ ok: false, reason: "atendimento_humano" });
+    // a pergunta é POR organização e POR contato, e só sobre silêncio ainda vigente
+    const conv = consultas.find((c) => c.tabela === "conversations")!;
+    expect(conv.filtros).toEqual(expect.arrayContaining([["eq", "organization_id", "org-1"], ["eq", "contact_id", "c1"]]));
+    expect(conv.filtros.some(([f, col]) => f === "gt" && col === "bot_silenced_until")).toBe(true);
+  });
+
+  it("etapa movida pela IA e NINGUÉM atendendo: PASSA", async () => {
+    const { admin } = bancoDeMentira({ contato: { force_human: false, ai_opt_out: false }, conversasSilenciadas: 0 });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA))).toEqual({ ok: true });
+  });
+
+  it("etapa movida por uma PESSOA, mesmo com atendimento humano: PASSA (arrastar o card é decisão dela)", async () => {
+    const { admin, consultas } = bancoDeMentira({ contato: { force_human: true, ai_opt_out: false } });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, { actor_type: "user" }))).toEqual({ ok: true });
+    expect(consultas, "nem precisa consultar o banco").toHaveLength(0);
+  });
+
+  it("etapa movida por integração (token), mesmo com atendimento humano: PASSA", async () => {
+    const { admin } = bancoDeMentira({ contato: { force_human: true, ai_opt_out: false } });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, { actor_type: "api_token" }))).toEqual({ ok: true });
+  });
+
+  it("outro evento (não é mudança de etapa), mesmo vindo da IA: PASSA", async () => {
+    const { admin } = bancoDeMentira({ contato: { force_human: true, ai_opt_out: false } });
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA, "lead.created"))).toEqual({ ok: true });
+  });
+
+  it("sem contato no contexto: PASSA (quem recusa isso é checarGuardasDeContato)", async () => {
+    const { admin } = bancoDeMentira();
+    const ctx = ctxDeEtapa(admin, POR_IA);
+    ctx.context = {};
+    expect(await checarAtendimentoHumano(ctx)).toEqual({ ok: true });
+  });
+
+  it("falha ao ler o banco: RECUSA (falha FECHADO — no meio de um atendimento, o silêncio é o lado seguro)", async () => {
+    const admin = { from: () => { throw new Error("rede caiu"); } } as unknown as ActionCtx["admin"];
+    expect(await checarAtendimentoHumano(ctxDeEtapa(admin, POR_IA))).toEqual({ ok: false, reason: "atendimento_humano" });
   });
 });

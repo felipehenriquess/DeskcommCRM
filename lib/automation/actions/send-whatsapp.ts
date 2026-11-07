@@ -16,7 +16,7 @@ import { checkDailyLimit, espacarEnvio } from "@/lib/automation/throttle";
 import { adiarAteAJanelaAbrir } from "@/lib/automation/janela-do-canal";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { reportarEnvio, type MensagemEnviada } from "@/lib/automation/desfecho-do-envio";
-import { checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
+import { checarAtendimentoHumano, checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
 import { classificarMidiaComLegenda, type TipoDeMidiaComLegenda } from "@/lib/messaging/media/midia-com-legenda";
 import { recusaDeMidiaForaDaJanela } from "@/lib/messaging/media/recusa-de-midia-fora-da-janela";
 import { mensagemDeErro } from "@/lib/automation/actions/erro-legivel";
@@ -82,6 +82,9 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
   // (existe/bloqueado/telefone/consentimento, este último um gate FIXO).
   const guarda = checarGuardasDeContato(ctx);
   if (!guarda.ok) return { type: "send_whatsapp_message", status: "skipped", detail: { reason: guarda.reason } };
+  // Card movido pela IA sobre quem uma pessoa atende não manda mensagem por cima do atendente.
+  const humano = await checarAtendimentoHumano(ctx);
+  if (!humano.ok) return { type: "send_whatsapp_message", status: "skipped", detail: { reason: "atendimento_humano" } };
   const contact = guarda.contact;
 
   // #3813 — "Quando o contato tiver horário marcado", escolhido NO PASSO da regra

@@ -8297,6 +8297,15 @@ export const DICIONARIO: Traducoes = {
   "O contato já está em um funil ativo — esta ação não inscreve duas vezes.": {
     es: "El contacto ya está en un embudo activo, así que esta acción no lo inscribe de nuevo.",
   },
+  "Organizar o card também quando uma pessoa atende": {
+    es: "Organizar la tarjeta también cuando una persona atiende",
+  },
+  "Ligado, o assistente continua movendo o card de etapa, aplicando marcadores e preenchendo campos mesmo quando uma pessoa assumiu a conversa ou respondeu pelo celular. Ele nunca envia mensagem ao cliente e não abre aviso na Central. Desligado, o card de quem uma pessoa atende fica por conta dela.": {
+    es: "Activado, el asistente sigue moviendo la tarjeta de etapa, aplicando etiquetas y completando campos incluso cuando una persona asumió la conversación o respondió desde el celular. Nunca envía mensajes al cliente ni abre un aviso en la Central. Desactivado, la tarjeta de quien atiende una persona queda a cargo de ella.",
+  },
+  "Uma pessoa está atendendo este contato e a etapa foi movida pela IA, então a automação não manda mensagem por cima do atendimento.": {
+    es: "Una persona está atendiendo a este contacto y la etapa fue movida por la IA, así que la automatización no envía un mensaje por encima de la atención.",
+  },
   "O contato não autorizou o recebimento de mensagens de marketing.": {
     es: "El contacto no autorizó recibir mensajes de marketing.",
   },

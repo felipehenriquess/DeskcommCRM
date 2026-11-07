@@ -720,7 +720,7 @@
       "id": "handoff-operador",
       "from": "handoff",
       "to": "operador",
-      "label": "lead com pessoa: o Operador não mexe",
+      "label": "lead com pessoa: o Operador não mexe (só com a chave do agente ligada)",
       "variant": "security",
       "fromSide": "right",
       "toSide": "right",

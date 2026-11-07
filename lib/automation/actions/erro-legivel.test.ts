@@ -120,6 +120,7 @@ vi.mock("@/lib/automation/guarda-do-contato", () => ({
     ok: true,
     contact: { id: "contato-1", name: "Fulano", phone_number: "+5511999998888" },
   }),
+  checarAtendimentoHumano: async () => ({ ok: true }),
 }));
 vi.mock("@/lib/ai/elegibilidade/consulta-pre-go-live", () => ({
   decidirPreGoLiveDoCanalViaSupabase: (...args: unknown[]) =>

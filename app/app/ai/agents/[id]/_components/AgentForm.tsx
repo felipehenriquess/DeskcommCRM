@@ -236,6 +236,8 @@ interface FormState {
   handoff_legal_enabled: boolean;
   /** Ver as fotos que o cliente envia (9108). Padrão LIGADO, como a coluna. */
   image_vision_enabled: boolean;
+  /** O Operador organiza o card também quando uma pessoa atende (9242). Desligado por padrão. */
+  organizar_com_atendimento_humano: boolean;
   proposal_ai_draft_enabled: boolean;
   cases_enabled: boolean;
   split_messages: boolean;
@@ -365,6 +367,7 @@ export function buildState(args: {
     handoff_legal_enabled: version?.handoff_legal_enabled ?? true,
     // `?? true`: a versão de antes da 9108 via as fotos, e continua vendo.
     image_vision_enabled: version?.image_vision_enabled ?? true,
+    organizar_com_atendimento_humano: version?.organizar_com_atendimento_humano ?? false,
     proposal_ai_draft_enabled: version?.proposal_ai_draft_enabled ?? true,
     cases_enabled: version?.cases_enabled ?? false,
     split_messages: version?.split_messages ?? false,
@@ -436,6 +439,7 @@ function toVersionPayload(s: FormState) {
     handoff_tool_enabled: s.handoff_tool_enabled,
     handoff_legal_enabled: s.handoff_legal_enabled,
     image_vision_enabled: s.image_vision_enabled,
+    organizar_com_atendimento_humano: s.organizar_com_atendimento_humano,
     proposal_ai_draft_enabled: s.proposal_ai_draft_enabled,
     cases_enabled: s.cases_enabled,
     split_messages: s.split_messages,
@@ -1035,6 +1039,8 @@ export function AgentForm(props: Props) {
         <PainelDoOperador
           enabled={form.operator_enabled}
           onEnabledChange={(v) => patch({ operator_enabled: v })}
+          organizarComAtendimentoHumano={form.organizar_com_atendimento_humano}
+          onOrganizarComAtendimentoHumanoChange={(v) => patch({ organizar_com_atendimento_humano: v })}
           model={form.operator_model}
           onModelChange={(v) => patch({ operator_model: v })}
           provider={form.provider}

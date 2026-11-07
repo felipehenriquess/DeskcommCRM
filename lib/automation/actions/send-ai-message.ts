@@ -30,7 +30,7 @@ import { adiarAteAJanelaAbrir } from "@/lib/automation/janela-do-canal";
 import { checkDailyLimit, espacarEnvio } from "@/lib/automation/throttle";
 import { reportarEnvio, type MensagemEnviada } from "@/lib/automation/desfecho-do-envio";
 import { dadosDoFormularioDoContexto } from "@/lib/automation/dados-do-formulario";
-import { checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
+import { checarAtendimentoHumano, checarGuardasDeContato } from "@/lib/automation/guarda-do-contato";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { gerarAbordagemDeFormulario } from "@/lib/agent-engine/agent/abordagem-de-formulario";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
@@ -124,6 +124,9 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
   // guardas... importadas da irmã", e agora é verdade).
   const guarda = checarGuardasDeContato(ctx);
   if (!guarda.ok) return { type: TIPO, status: "skipped", detail: { reason: guarda.reason } };
+  // Card movido pela IA sobre quem uma pessoa atende não manda mensagem por cima do atendente.
+  const humano = await checarAtendimentoHumano(ctx);
+  if (!humano.ok) return { type: TIPO, status: "skipped", detail: { reason: "atendimento_humano" } };
   const contact = guarda.contact;
 
   // #3813 — a escolha do passo da regra, no MESMO objeto para a guarda daqui e

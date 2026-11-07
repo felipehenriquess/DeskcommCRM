@@ -372,9 +372,20 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     // ela — `inbound-turn` e `followup-turn` a têm, e o formato aqui é o deles
     // (registrar o motivo e sair). Persistir o desfecho de cada caminho é
     // trabalho separado, e vale para os quatro do mesmo jeito.
-    if (
-      await isLeadInHandoff(pool, tenantId, leadId, { conversationId: payload.conversation_id })
-    ) {
+    //
+    // EXCEÇÃO — a chave `organizar_com_atendimento_humano` do agente. Ligada, o Operador
+    // ORGANIZA o card mesmo com atendimento humano (etapa, tags, campos: só as ferramentas
+    // dele, nunca `send_message`), mas continua SEM apurar promessa e SEM abrir aviso na
+    // Central — quem assumiu está com a conversa aberta na frente. Desligada (o padrão), nada
+    // muda: o lead em atendimento humano segue pulado, como antes da chave.
+    const emAtendimentoHumano = await isLeadInHandoff(pool, tenantId, leadId, {
+      conversationId: payload.conversation_id,
+    });
+    const organizaComHumano =
+      emAtendimentoHumano &&
+      payload.agent_id !== null &&
+      (await loadPublishedAgentConfigById(pool, tenantId, payload.agent_id))?.organizarComAtendimentoHumano === true;
+    if (emAtendimentoHumano && !organizaComHumano) {
       // Único caminho que sai SEM apurar promessa, e é deliberado: quem assumiu
       // está com a conversa aberta na frente. Abrir um item de Central para uma
       // pessoa que já está olhando é o alarme redundante que ensina a ignorar os
@@ -397,6 +408,10 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         log,
       );
       return;
+    }
+
+    if (organizaComHumano) {
+      log.info('operador segue em lead com atendimento humano (chave ligada: só organiza o CRM; sem apurar promessa nem abrir aviso)');
     }
 
     // A DECLARAÇÃO É LIDA ANTES DA CONFIG, e a ordem é o conserto.
@@ -433,7 +448,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           agentId: payload.agent_id,
           desfecho: { tipo: 'pulado', porque: 'sem_agente' },
           promessasDeclaradas: promessas.length,
-          dono: await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
+          dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
             ferramentasChamadas: [],
             operadorRodou: false,
             operadorTemFerramentas: false,
@@ -475,7 +490,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           agentId: payload.agent_id,
           desfecho: decisao.desfecho,
           promessasDeclaradas: promessas.length,
-          dono: await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
+          dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
             ferramentasChamadas: [],
             operadorRodou: false,
             operadorTemFerramentas: agentConfig.operatorToolIds.length > 0,
@@ -612,7 +627,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         agentId: payload.agent_id,
         desfecho: { tipo: 'agiu', ferramentas: ferramentasChamadas.length },
         promessasDeclaradas: promessas.length,
-        dono: await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
+        dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
           ferramentasChamadas,
           operadorRodou: true,
           operadorTemFerramentas: agentConfig.operatorToolIds.length > 0,

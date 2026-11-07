@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -42,6 +42,8 @@ function renderPainel(overrides: Partial<React.ComponentProps<typeof PainelDoOpe
   const props: React.ComponentProps<typeof PainelDoOperador> = {
     enabled: false,
     onEnabledChange: vi.fn(),
+    organizarComAtendimentoHumano: false,
+    onOrganizarComAtendimentoHumanoChange: vi.fn(),
     model: "",
     onModelChange: vi.fn(),
     provider: "anthropic",
@@ -196,5 +198,28 @@ describe("o papel funcionando aparece na tela", () => {
     renderPainel({ enabled: true });
     await screen.findByTestId("operador-metrica-promessas");
     expect(screen.queryByTestId("operador-metrica-sem-mao")).toBeNull();
+  });
+});
+
+describe("painel do Operador — a chave do atendimento humano", () => {
+  it("só aparece com o Operador ligado", () => {
+    renderPainel({ enabled: false });
+    expect(screen.queryByTestId("operador-atendimento-humano")).toBeNull();
+  });
+
+  it("LIGADO: a chave aparece desligada e clicar nela avisa quem cuida do formulário", () => {
+    const props = renderPainel({ enabled: true, organizarComAtendimentoHumano: false });
+    const chave = screen.getByTestId("operador-atendimento-humano");
+    expect(chave).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(chave);
+    expect(props.onOrganizarComAtendimentoHumanoChange).toHaveBeenCalledWith(true);
+  });
+
+  it("reflete a escolha salva e permite desligar", () => {
+    const props = renderPainel({ enabled: true, organizarComAtendimentoHumano: true });
+    const chave = screen.getByTestId("operador-atendimento-humano");
+    expect(chave).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(chave);
+    expect(props.onOrganizarComAtendimentoHumanoChange).toHaveBeenCalledWith(false);
   });
 });

@@ -9,7 +9,7 @@
  * a lista nasce com um buraco. As ferramentas carregam `edicao.ts` sob demanda.
  */
 export const VERSION_COLUMNS =
-  "id, organization_id, agent_id, version_number, system_prompt, provider, model, credential_id, tool_ids, trigger_config, channel_session_id, max_steps, token_budget, cost_budget_cents, history_message_window, history_token_window, handoff_keywords, handoff_tool_enabled, handoff_legal_enabled, proposal_ai_draft_enabled, cases_enabled, split_messages, split_max_chars, followup, voz_enabled, voz_quando, operator_enabled, operator_model, operator_tool_ids, status, published_at, superseded_at, created_at, created_by,pipeline_ids,knowledge_source_ids,skill_names,image_vision_enabled,provisioning_origin,inbound_debounce_ms,reply_min_interval_ms";
+  "id, organization_id, agent_id, version_number, system_prompt, provider, model, credential_id, tool_ids, trigger_config, channel_session_id, max_steps, token_budget, cost_budget_cents, history_message_window, history_token_window, handoff_keywords, handoff_tool_enabled, handoff_legal_enabled, proposal_ai_draft_enabled, cases_enabled, split_messages, split_max_chars, followup, voz_enabled, voz_quando, operator_enabled, operator_model, operator_tool_ids, status, published_at, superseded_at, created_at, created_by,pipeline_ids,knowledge_source_ids,skill_names,image_vision_enabled,organizar_com_atendimento_humano,provisioning_origin,inbound_debounce_ms,reply_min_interval_ms";
 
 /** Os campos de uma versão que viram o pedido de um rascunho clonado dela. */
 export interface LinhaDaVersao {
@@ -29,6 +29,7 @@ export interface LinhaDaVersao {
   handoff_tool_enabled: boolean;
   handoff_legal_enabled: boolean | null;
   image_vision_enabled: boolean | null;
+  organizar_com_atendimento_humano: boolean | null;
   proposal_ai_draft_enabled: boolean;
   cases_enabled: boolean;
   operator_enabled: boolean;
@@ -69,6 +70,7 @@ export function linhaDoRascunhoClonado(src: LinhaDaVersao): Record<string, unkno
     handoff_tool_enabled: src.handoff_tool_enabled,
     handoff_legal_enabled: src.handoff_legal_enabled,
     image_vision_enabled: src.image_vision_enabled ?? true,
+    organizar_com_atendimento_humano: src.organizar_com_atendimento_humano ?? false,
     proposal_ai_draft_enabled: src.proposal_ai_draft_enabled,
     cases_enabled: src.cases_enabled,
     operator_enabled: src.operator_enabled,

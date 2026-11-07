@@ -241,6 +241,9 @@ const versionShapeSchema = z
     // padrão, porque quem não mexer fica com o que tem hoje. O efeito mora no
     // turno (aviso no lugar da foto) e em `haLeitorDaDescricao` (quem paga a visão).
     image_vision_enabled: z.boolean().default(true),
+    // Chave do Operador (migration 9242): organizar o card também quando uma pessoa atende.
+    // DESLIGADA por padrão — quem não mexer fica com o comportamento de antes.
+    organizar_com_atendimento_humano: z.boolean().default(false),
     proposal_ai_draft_enabled: z.boolean().default(true),
     cases_enabled: z.boolean().default(false),
     // Onda 4 — quebra a resposta em bolhas curtas (splitIntoBubbles) espaçadas
@@ -359,6 +362,7 @@ export const versionPatchSchema = versionShapeSchema
     handoff_tool_enabled: versionShapeSchema.shape.handoff_tool_enabled.removeDefault(),
     handoff_legal_enabled: versionShapeSchema.shape.handoff_legal_enabled.removeDefault(),
     image_vision_enabled: versionShapeSchema.shape.image_vision_enabled.removeDefault(),
+    organizar_com_atendimento_humano: versionShapeSchema.shape.organizar_com_atendimento_humano.removeDefault(),
     proposal_ai_draft_enabled: versionShapeSchema.shape.proposal_ai_draft_enabled.removeDefault(),
     cases_enabled: versionShapeSchema.shape.cases_enabled.removeDefault(),
     split_messages: versionShapeSchema.shape.split_messages.removeDefault(),

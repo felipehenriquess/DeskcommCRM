@@ -61,10 +61,16 @@
  * mesma da ação de e-mail, da elegibilidade das campanhas e da guarda da prospecção. A ausência continua não sendo
  * recusa, pelo motivo acima.
  */
+import { CONVERSATION_TERMINAL_STATUSES } from "@/lib/schemas";
 import type { ActionCtx } from "@/lib/automation/types";
 import { recusaRegistrada } from "@/lib/lgpd/recusa-registrada";
 
-export type MotivoDeBloqueio = "no_contact" | "contact_blocked" | "no_phone" | "consent_declined";
+export type MotivoDeBloqueio =
+  | "no_contact"
+  | "contact_blocked"
+  | "no_phone"
+  | "consent_declined"
+  | "atendimento_humano";
 
 export interface ContatoLiberadoParaEnvio {
   id: string;
@@ -98,4 +104,58 @@ export function checarGuardasDeContato(
   // `granted: false` da ficha: `lib/lgpd/recusa-registrada.ts`.
   if (recusaRegistrada(contact.consent)) return { ok: false, reason: "consent_declined" };
   return { ok: true, contact: { id: contact.id, phone_number: contact.phone_number } };
+}
+
+/**
+ * ═══ Mover o card NÃO dispara mensagem por cima de quem atende ═══
+ *
+ * Com a chave `organizar_com_atendimento_humano` do agente ligada, o Operador move o card
+ * de etapa enquanto uma pessoa conversa com o cliente. Mover o card emite `lead.stage_changed`,
+ * e uma regra de automação sobre ele pode mandar mensagem — que sairia POR CIMA do atendente.
+ *
+ * A recusa vale quando as DUAS condições são verdadeiras:
+ *   1. o evento é mudança de etapa feita por um agente de IA (`metadata.actor_type = "ai_agent"`);
+ *   2. o contato está em atendimento humano AGORA — a mesma pergunta de `isLeadInHandoff`
+ *      (`force_human`, `ai_opt_out` ou conversa com `bot_silenced_until` no futuro e não terminal).
+ *
+ * É estreita de propósito: etapa movida por uma PESSOA (arrastar o card é decisão dela), por
+ * integração (token) ou pelo motor continua disparando a automação como sempre — não é a guarda
+ * que decide se o atendimento humano cala toda automação, e esta mudança não a transforma nisso.
+ * Sem a chave ligada o Operador nem move card de lead em atendimento humano, então esta recusa
+ * é inerte e o comportamento é idêntico ao de antes.
+ *
+ * Falha FECHADO: se a leitura do banco quebra no caminho da IA sobre um lead em atendimento,
+ * o envio não sai. Mensagem perdida se refaz; mensagem por cima do humano não se desfaz.
+ */
+export async function checarAtendimentoHumano(
+  ctx: Pick<ActionCtx, "admin" | "organizationId" | "event" | "context">,
+): Promise<{ ok: true } | { ok: false; reason: "atendimento_humano" }> {
+  if (ctx.event?.event_type !== "lead.stage_changed") return { ok: true };
+  if (ctx.event.metadata?.actor_type !== "ai_agent") return { ok: true };
+  const contactId = (ctx.context.contact as ContatoDoContexto | undefined)?.id;
+  if (!contactId) return { ok: true };
+  try {
+    const { data: contato, error } = await ctx.admin
+      .from("contacts")
+      .select("force_human, ai_opt_out")
+      .eq("organization_id", ctx.organizationId)
+      .eq("id", contactId)
+      .maybeSingle();
+    if (error) throw error;
+    if (contato?.force_human === true || contato?.ai_opt_out === true) {
+      return { ok: false, reason: "atendimento_humano" };
+    }
+    const { data: silenciadas, error: erroConversa } = await ctx.admin
+      .from("conversations")
+      .select("id")
+      .eq("organization_id", ctx.organizationId)
+      .eq("contact_id", contactId)
+      .gt("bot_silenced_until", new Date().toISOString())
+      .not("status", "in", `(${CONVERSATION_TERMINAL_STATUSES.join(",")})`)
+      .limit(1);
+    if (erroConversa) throw erroConversa;
+    return (silenciadas ?? []).length > 0 ? { ok: false, reason: "atendimento_humano" } : { ok: true };
+  } catch {
+    return { ok: false, reason: "atendimento_humano" };
+  }
 }

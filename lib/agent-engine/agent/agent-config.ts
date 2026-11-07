@@ -74,6 +74,13 @@ export interface PublishedAgentConfig {
    * Consumidor: `inbound-turn.ts` (a descrição da ferramenta de passagem).
    */
   handoffLegalEnabled?: boolean;
+  /**
+   * O Operador organiza o card também quando uma pessoa atende a conversa ou responde pelo
+   * celular (`ai_agent_versions.organizar_com_atendimento_humano`, migration 9242, padrão
+   * DESLIGADO). Desligado, o Operador pula o lead em atendimento humano, como sempre fez.
+   * Opcional: quem consome lê com `=== true`.
+   */
+  organizarComAtendimentoHumano?: boolean;
   proposalAiDraftEnabled: boolean;
   splitMessages: boolean;
   splitMaxChars: number;
@@ -255,6 +262,7 @@ interface Row {
   handoff_keywords: string[] | null;
   handoff_tool_enabled: boolean;
   handoff_legal_enabled: boolean;
+  organizar_com_atendimento_humano: boolean | null;
   proposal_ai_draft_enabled: boolean;
   split_messages: boolean;
   split_max_chars: number;
@@ -295,6 +303,7 @@ const SELECT_AGENT_CONFIG_COLUMNS = `a.operation_mode,a.paused_at,a.operation_re
             v.handoff_keywords,
             v.handoff_tool_enabled,
             v.handoff_legal_enabled,
+            v.organizar_com_atendimento_humano,
             v.proposal_ai_draft_enabled,
             v.split_messages,
             v.split_max_chars,
@@ -375,6 +384,8 @@ function mapAgentConfigRow(r: Row): PublishedAgentConfig {
     handoffKeywords: palavrasDePassagem(r.handoff_keywords),
     handoffToolEnabled: r.handoff_tool_enabled,
     handoffLegalEnabled: r.handoff_legal_enabled,
+    // `?? false`: padrão DESLIGADO (a coluna é NOT NULL default false num clone atualizado).
+    organizarComAtendimentoHumano: r.organizar_com_atendimento_humano ?? false,
     proposalAiDraftEnabled: r.proposal_ai_draft_enabled,
     splitMessages: r.split_messages,
     splitMaxChars: r.split_max_chars,

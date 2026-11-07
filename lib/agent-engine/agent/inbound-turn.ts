@@ -135,6 +135,7 @@ import {
   runAfterComIntervalo,
   ultimaRespostaDaIa,
 } from '../edge/crm/intervalo-entre-respostas';
+import { enfileirarOperadorComEspera } from './operador-com-espera';
 import {
   applyLeadStateUpdate,
   getLeadState,
@@ -2089,6 +2090,59 @@ export async function enfileirarOperadorNoAssistido(
     // FALOU e pode ter prometido algo; aqui ele só escreveu um rascunho, sem
     // declaração de promessa, então não há compromisso que fique sem dono.
     log.error('turno do operador NÃO foi enfileirado (assistido; o turno segue)', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+    });
+  }
+}
+
+/**
+ * ATENDIMENTO HUMANO — com a chave `organizar_com_atendimento_humano` do agente ligada,
+ * o turno pulado por handoff acorda o Operador (só organiza o card; nunca manda mensagem)
+ * com a espera de 60 s (`enfileirarOperadorComEspera`): se já há `operator_turn` pendente
+ * para o contato, esta mensagem entra de carona. Desligada, o lead segue fora do alcance
+ * do Operador, como sempre foi. Nunca lança — falha aqui não derruba o turno.
+ */
+export async function enfileirarOperadorNoHandoff(
+  pool: pg.Pool,
+  log: Logger,
+  job: JobRow,
+  alvo: { conversationId: string; channelSessionId: string },
+): Promise<void> {
+  try {
+    if (!job.contact_id) return;
+    const agentConfig = await loadConversationAgentConfig(
+      pool,
+      job.organization_id,
+      alvo.conversationId,
+      alvo.channelSessionId,
+    );
+    const disparo = decidirSeEnfileiraOperador({
+      temAgentePublicado: agentConfig !== null,
+      papelLigado: agentConfig?.operatorEnabled ?? false,
+    });
+    if (!disparo.enfileira) {
+      log.info('operador não enfileirado (handoff)', { porque: disparo.porque });
+      return;
+    }
+    if (agentConfig?.organizarComAtendimentoHumano !== true) {
+      log.info('operador não enfileirado (handoff)', { porque: 'chave_do_atendimento_humano_desligada' });
+      return;
+    }
+    const { enfileirado, deduped } = await enfileirarOperadorComEspera(pool, job.organization_id, {
+      contactId: job.contact_id,
+      sourceEventId: job.id,
+      payload: {
+        conversation_id: alvo.conversationId,
+        origin_job_id: job.id,
+        agent_id: agentConfig?.agentId ?? null,
+        trigger: 'handoff',
+      },
+    });
+    log.info(enfileirado ? 'operador enfileirado (handoff)' : 'operador não enfileirado (handoff)', {
+      ...(enfileirado ? { deduped } : { porque: 'ja_ha_operator_turn_pendente' }),
+    });
+  } catch (err) {
+    log.error('turno do operador NÃO foi enfileirado (handoff; o turno segue)', {
       error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
     });
   }
@@ -8634,6 +8688,10 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
       deps.log.info('turno pulado — lead em handoff humano (bot silenciado)', {
         job_id: job.id,
         conversation_id: payload.conversation_id,
+      });
+      await enfileirarOperadorNoHandoff(pool, deps.log, job, {
+        conversationId: payload.conversation_id,
+        channelSessionId: payload.channel_session_id,
       });
       return;
     }

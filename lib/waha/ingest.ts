@@ -33,6 +33,9 @@ import { agenteAceitaComandoDeCelular, lerComandoDeControle } from "@/lib/escala
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
 import { getWahaClient } from "@/lib/waha/client";
 import { lerBloqueioDeChamadas } from "@/lib/organizacao/bloqueio-de-chamadas";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
+import { loadConversationAgentConfig } from "@/lib/agent-engine/agent/agent-config";
+import { enfileirarOperadorComEspera } from "@/lib/agent-engine/agent/operador-com-espera";
 import { acelerarPipelineDeEventos } from "@/lib/dev/kick-local-pipeline";
 import { canonicalPhoneBR } from "@/lib/channels/phone-variants";
 import { estamparAtribuicaoDoContato, metadataDoAnuncio } from "@/lib/leads/atribuicao-de-anuncio";
@@ -1928,6 +1931,9 @@ async function handleOutboundFromUserPhone(
   // `nascerLeadDaConversaPeloCelular`.
   if (!ehEco) {
     await nascerLeadDaConversaPeloCelular(admin, session, contactId, conversationId);
+    if (insertedOutbound?.id) {
+      await enfileirarOperadorDaFalaHumana(session, contactId, conversationId, insertedOutbound.id);
+    }
   }
 
   await audit({
@@ -1958,6 +1964,44 @@ async function handleOutboundFromUserPhone(
       .then(({ error }) => {
         if (error) console.error("[waha.ingest] emit media.persist_requested failed", error.message);
       });
+  }
+}
+
+/**
+ * A fala HUMANA de saída (`fromMe`, não-eco) acorda o Operador do agente da conversa —
+ * SÓ se o agente tem a chave `organizar_com_atendimento_humano` ligada (padrão desligada:
+ * a fala do celular não faz nada pelo funil, como sempre foi). Com a chave, vale a espera de
+ * 60 s de `enfileirarOperadorComEspera`: já há `operator_turn` pendente para o contato → a
+ * fala entra de carona; senão enfileira com `runAfter` = agora + 60 s. O Operador não tem
+ * `send_message`: isto NUNCA envia mensagem ao cliente. Nunca lança: falhar aqui não pode
+ * derrubar a ingestão do webhook.
+ */
+async function enfileirarOperadorDaFalaHumana(
+  session: { id: string; organization_id: string },
+  contactId: string,
+  conversationId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    const pool = getRequestPool();
+    const agentConfig = await loadConversationAgentConfig(pool, session.organization_id, conversationId, session.id);
+    if (agentConfig === null || !agentConfig.operatorEnabled || agentConfig.organizarComAtendimentoHumano !== true) return;
+    await enfileirarOperadorComEspera(pool, session.organization_id, {
+      contactId,
+      sourceEventId: messageId,
+      payload: {
+        conversation_id: conversationId,
+        origin_job_id: messageId,
+        agent_id: agentConfig.agentId,
+        trigger: "fala_humana",
+      },
+    });
+  } catch (err) {
+    logger.warn("waha.ingest: operador nao enfileirado (a ingestao segue)", {
+      organization_id: session.organization_id,
+      conversation_id: conversationId,
+      erro: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+    });
   }
 }
 

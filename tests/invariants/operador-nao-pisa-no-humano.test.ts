@@ -76,6 +76,15 @@ const LEAD = "0be7a70b-0000-4000-8000-000000000009";
  */
 const CONV_B = "0be7a70b-0000-4000-8000-00000000000a";
 const SESSION_B = "0be7a70b-0000-4000-8000-00000000000b";
+/**
+ * Segundo agente, com a chave `organizar_com_atendimento_humano` LIGADA (migration 9242).
+ *
+ * É outro agente e não um UPDATE na versão do primeiro porque versão publicada é imutável
+ * (`fn_ai_agent_version_content_immutable` cobre a coluna): ligar a chave é versão nova, e a
+ * fixture espelha o que a tela faz.
+ */
+const AGENT_CHAVE = "0be7a70b-0000-4000-8000-00000000000c";
+const VERSION_CHAVE = "0be7a70b-0000-4000-8000-00000000000d";
 /** O job do turno do Conversador — o MESMO valor que `job().payload.origin_job_id`. */
 const ORIGIN_JOB = "0be7a70b-0000-4000-8000-0000000000bb";
 
@@ -152,10 +161,10 @@ async function avisosAbertos(): Promise<number> {
   return Number(rows[0]?.n ?? "0");
 }
 
-async function rodarOperador(conversa = CONV): Promise<ReturnType<typeof fakeLogger>> {
+async function rodarOperador(conversa = CONV, agente = AGENT): Promise<ReturnType<typeof fakeLogger>> {
   const log = fakeLogger();
   const j = job();
-  j.payload = { ...(j.payload as Record<string, unknown>), conversation_id: conversa };
+  j.payload = { ...(j.payload as Record<string, unknown>), conversation_id: conversa, agent_id: agente };
   await createOperatorTurnHandler(fakeDeps(log))(j, pool, { workerId: "test-worker" });
   return log;
 }
@@ -200,6 +209,20 @@ beforeAll(async () => {
     [VERSION, ORG, AGENT, SESSION],
   );
   await pool.query(`update ai_agents set published_version_id = $1 where id = $2`, [VERSION, AGENT]);
+  await pool.query(
+    `insert into ai_agents (id, organization_id, name, system_prompt)
+     values ($1, $2, 'Agente com a chave do atendimento humano', 'system') on conflict (id) do nothing`,
+    [AGENT_CHAVE, ORG],
+  );
+  await pool.query(
+    `insert into ai_agent_versions
+       (id, organization_id, agent_id, version_number, system_prompt, provider, model,
+        channel_session_id, status, operator_enabled, organizar_com_atendimento_humano)
+     values ($1, $2, $3, 1, 'system', 'anthropic', 'claude-sonnet-4-6', $4, 'published', true, true)
+     on conflict (id) do nothing`,
+    [VERSION_CHAVE, ORG, AGENT_CHAVE, SESSION],
+  );
+  await pool.query(`update ai_agents set published_version_id = $1 where id = $2`, [VERSION_CHAVE, AGENT_CHAVE]);
   // O JOB QUE ORIGINOU O TURNO — e ele vem ANTES do checkpoint por causa da FK
   // `lead_checkpoints.job_id references job_queue(id)`.
   //
@@ -309,6 +332,17 @@ describe("o Operador respeita o humano que assumiu", () => {
     expect(log.entries.some((e) => e.fields?.porque === "handoff_humano")).toBe(true);
   });
 
+  it("a chave nasce DESLIGADA: o agente da fixture não a tem, e é por isso que os casos acima barram", async () => {
+    // Controle da fixture: se o padrão da coluna mudasse para `true`, os casos de "chave
+    // desligada" acima passariam a medir o agente errado sem ninguém ver.
+    const { rows } = await pool.query<{ a: boolean; b: boolean }>(
+      `select (select organizar_com_atendimento_humano from ai_agent_versions where id = $1) as a,
+              (select organizar_com_atendimento_humano from ai_agent_versions where id = $2) as b`,
+      [VERSION, VERSION_CHAVE],
+    );
+    expect(rows[0]).toEqual({ a: false, b: true });
+  });
+
   it("silêncio VENCIDO não é handoff — o papel volta a operar sozinho", async () => {
     // A direção oposta importa: uma guarda que lesse `bot_silenced_until is not
     // null` em vez de `> now()` silenciaria o Operador para sempre depois do
@@ -323,6 +357,54 @@ describe("o Operador respeita o humano que assumiu", () => {
     expect(await avisosAbertos(), "handoff vencido continuou barrando o papel").toBe(1);
   });
 
+});
+
+/**
+ * COM A CHAVE `organizar_com_atendimento_humano` LIGADA o Operador roda em atendimento humano —
+ * e continua sem escrever na Central.
+ *
+ * Os casos acima são a chave DESLIGADA (o padrão) e seguem iguais: handoff pula o turno. Aqui o
+ * agente tem a chave ligada: o papel RODA e organiza o card, mas não apura a promessa nem abre o
+ * aviso `promise_unfulfilled` — quem assumiu está com a conversa aberta na frente, o mesmo motivo
+ * da exceção original. Os dois braços do `or` de `isLeadInHandoff` têm caso próprio.
+ */
+describe("com a chave do atendimento humano LIGADA", () => {
+  it("CONTROLE — sem handoff, a chave ligada não muda nada: a promessa é apurada e o aviso abre", async () => {
+    const log = await rodarOperador(CONV, AGENT_CHAVE);
+    expect(await avisosAbertos(), "a chave ligada não pode desligar a apuração fora do atendimento humano").toBe(1);
+    expect(log.entries.some((e) => e.msg.includes("operador rodou"))).toBe(true);
+  });
+
+  it("com force_human, o Operador RODA e não abre aviso na Central", async () => {
+    await pool.query(`update contacts set force_human = true where id = $1`, [CONTACT]);
+
+    const log = await rodarOperador(CONV, AGENT_CHAVE);
+
+    expect(log.entries.some((e) => e.msg.includes("operador rodou")), "a chave ligada não fez o Operador rodar").toBe(true);
+    expect(log.entries.some((e) => e.fields?.porque === "handoff_humano"), "pulou por handoff com a chave ligada").toBe(false);
+    expect(await avisosAbertos(), "o Operador abriu aviso na Central por cima de quem atende").toBe(0);
+  });
+
+  it("com a conversa silenciada, também roda e também não abre aviso", async () => {
+    await pool.query(
+      `update conversations set bot_silenced_until = now() + interval '1 hour' where id = $1`,
+      [CONV],
+    );
+
+    const log = await rodarOperador(CONV, AGENT_CHAVE);
+
+    expect(log.entries.some((e) => e.msg.includes("operador rodou"))).toBe(true);
+    expect(await avisosAbertos()).toBe(0);
+  });
+
+  it("o agente SEM a chave, no mesmo handoff, continua pulando (a chave é por agente)", async () => {
+    await pool.query(`update contacts set force_human = true where id = $1`, [CONTACT]);
+
+    const log = await rodarOperador(CONV, AGENT);
+
+    expect(log.entries.some((e) => e.fields?.porque === "handoff_humano")).toBe(true);
+    expect(log.entries.some((e) => e.msg.includes("operador rodou"))).toBe(false);
+  });
 });
 
 /**

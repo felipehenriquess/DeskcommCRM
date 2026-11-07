@@ -198,6 +198,8 @@ const MOTIVO_DA_PARADA: Record<string, string> = {
   live_enrollment_paused:
     "O contato está em outro fluxo pausado por uma pessoa da equipe, e a automação não passa por cima dessa decisão.",
   consent_declined: "O contato não autorizou o recebimento de mensagens de marketing.",
+  atendimento_humano:
+    "Uma pessoa está atendendo este contato e a etapa foi movida pela IA, então a automação não manda mensagem por cima do atendimento.",
   fora_do_pre_go_live:
     "O número deste canal ainda não entrou no pré-go-live, então a mensagem escrita pela IA não sai por ele.",
   numero_de_teste: "Este número está marcado como número de teste do canal.",

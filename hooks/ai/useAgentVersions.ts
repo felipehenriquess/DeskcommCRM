@@ -27,6 +27,8 @@ export interface AgentVersionRow {
   handoff_legal_enabled: boolean;
   /** O agente vê as fotos que o cliente envia (9108). Ligado por padrão. */
   image_vision_enabled: boolean;
+  /** O Operador organiza o card também quando uma pessoa atende (9242). Desligado por padrão. */
+  organizar_com_atendimento_humano: boolean;
   proposal_ai_draft_enabled: boolean;
   cases_enabled: boolean;
   operator_enabled: boolean;
