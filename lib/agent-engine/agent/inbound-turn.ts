@@ -2937,6 +2937,30 @@ async function decisaoDeRoteamentoDoJobJaGravada(
   return rows.length > 0;
 }
 
+/**
+ * A flag `followup_envia_no_assistido` (9338) do agente deste turno de follow-up.
+ * Lida SÓ quando o gate barrou por allowlist — o caso raro —, e falha FECHADA:
+ * sem conseguir ler, o follow-up fica barrado como sempre ficou.
+ */
+async function followupEnviaNoAssistidoDoAgente(
+  pool: pg.Pool,
+  tenantId: string,
+  input: AgentTurnInput,
+  runLog: Logger,
+): Promise<boolean> {
+  try {
+    const agente =
+      input.resolvedAgent?.config ??
+      (await loadConversationAgentConfig(pool, tenantId, input.conversationId, input.channelSessionId));
+    return agente?.followupEnviaNoAssistido === true && !agente.pausedAt;
+  } catch (err) {
+    runLog.warn('não consegui ler a flag followup_envia_no_assistido — follow-up barrado', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
+    });
+    return false;
+  }
+}
+
 async function executarTurnoDoAgente(
   deps: InboundTurnDeps,
   job: JobRow | null,
@@ -3016,6 +3040,9 @@ async function executarTurnoDoAgente(
   // turno, antes de qualquer chamada de modelo — mesmo lugar e mesmo custo do
   // veto de handoff acima.
   let escoltarTetoDoAnonimo = false;
+  // Follow-up que atravessou o gate pela flag `followup_envia_no_assistido` (9338):
+  // reconferido contra o agente que o turno RESOLVER, mais abaixo.
+  let followupPelaFlag = false;
   if (!preview) {
     try {
       const elegib = await decidirElegibilidadeDaConversa(pool, {
@@ -3031,11 +3058,25 @@ async function executarTurnoDoAgente(
         if (elegib.motivo === 'teto_do_visitante_anonimo' && liveJob().kind === 'inbound_turn') {
           escoltarTetoDoAnonimo = true;
         } else {
+        // EXCEÇÃO ÚNICA (9338): o follow-up do agente com `followup_envia_no_assistido`
+        // atravessa o bloqueio da allowlist / pré-go-live — e SÓ ele. Opt-out, pessoa no
+        // comando, conversa silenciada, contato interno, canal desativado e org parada
+        // têm `bloqueioPorAllowlist: false` e continuam barrando. O inbound não passa
+        // aqui (o handler dele barra antes, e o kind não é `followup_turn`).
+        followupPelaFlag =
+          liveJob().kind === 'followup_turn' &&
+          elegib.bloqueioPorAllowlist === true &&
+          (await followupEnviaNoAssistidoDoAgente(pool, tenantId, input, runLog));
+        if (!followupPelaFlag) {
           runLog.info('turno pulado — conversa não elegível para IA', {
             kind: liveJob().kind,
             motivo: elegib.motivo,
           });
           return;
+        }
+          runLog.info('follow-up atravessa o gate de allowlist (followup_envia_no_assistido)', {
+            motivo: elegib.motivo,
+          });
         }
       }
       // KEEP-ALIVE: enquanto a conversa autorizada está viva, renova o carimbo —
@@ -3269,6 +3310,14 @@ async function executarTurnoDoAgente(
         inbound: liveJob().kind === 'inbound_turn',
       }, { log: runLog, jev: deps.jev });
   const agentConfig = routed.config;
+  if (followupPelaFlag && agentConfig?.followupEnviaNoAssistido !== true) {
+    // O agente resolvido não é o que liberou o gate: vale a regra de sempre.
+    runLog.info('turno pulado — conversa não elegível para IA', { kind: liveJob().kind, motivo: 'allowlist' });
+    return;
+  }
+  // Com a flag (9338), o follow-up do assistido SAI como mensagem, não como rascunho.
+  const followupEnviaNoAssistido =
+    job !== null && job.kind === 'followup_turn' && agentConfig?.followupEnviaNoAssistido === true;
   // O traço grava o agente que o turno RESOLVEU: follow-up e resposta de caso
   // não passam `resolvedAgent`, e sem isto a linha ficaria sem agente nem fontes.
   if (input.tracoDoTurno !== undefined) input.tracoDoTurno.desfecho.config = agentConfig;
@@ -3280,7 +3329,8 @@ async function executarTurnoDoAgente(
     !preview &&
     agentConfig?.operationMode === 'assisted' &&
     job !== null &&
-    (job.kind === 'inbound_turn' || job.kind === 'followup_turn')
+    (job.kind === 'inbound_turn' || job.kind === 'followup_turn') &&
+    !followupEnviaNoAssistido
   ) {
     // #1648 — as detecções DETERMINÍSTICAS (STOP/opt-out e pedido de humano)
     // rodam ANTES do desvio para o rascunho. Elas não gastam token e não
@@ -3324,7 +3374,11 @@ async function executarTurnoDoAgente(
     }
     return;
   }
-  if (!preview && agentConfig && (agentConfig.pausedAt || agentConfig.operationMode === 'assisted'))
+  if (
+    !preview &&
+    agentConfig &&
+    (agentConfig.pausedAt || (agentConfig.operationMode === 'assisted' && !followupEnviaNoAssistido))
+  )
     return;
   const agentOperation =
     !preview && agentConfig?.operationRevision

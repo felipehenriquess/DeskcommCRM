@@ -33,6 +33,9 @@ interface Props {
   /** Organizar o card também quando uma pessoa atende (9242). Desligado por padrão. */
   organizarComAtendimentoHumano: boolean;
   onOrganizarComAtendimentoHumanoChange: (v: boolean) => void;
+  /** O follow-up envia mesmo no modo assistido e atravessa o gate de allowlist (9338). Desligado por padrão. */
+  followupEnviaNoAssistido: boolean;
+  onFollowupEnviaNoAssistidoChange: (v: boolean) => void;
   /** "" = herda o modelo do Conversador. */
   model: string;
   onModelChange: (v: string) => void;
@@ -186,6 +189,28 @@ export function PainelDoOperador(props: Props) {
                 <p data-testid="operador-atendimento-humano-ajuda" className="text-xs text-muted-foreground">
                   {t(
                     "Ligado, o assistente continua movendo o card de etapa, aplicando marcadores e preenchendo campos mesmo quando uma pessoa assumiu a conversa ou respondeu pelo celular. Ele nunca envia mensagem ao cliente e não abre aviso na Central. Desligado, o card de quem uma pessoa atende fica por conta dela.",
+                  )}
+                </p>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="space-y-3 p-4">
+            <div className="flex items-start gap-3">
+              <Switch
+                id="followup_envia_no_assistido"
+                data-testid="operador-followup-envia-no-assistido"
+                checked={props.followupEnviaNoAssistido}
+                onCheckedChange={props.onFollowupEnviaNoAssistidoChange}
+                disabled={desabilitado}
+              />
+              <div className="space-y-1">
+                <Label htmlFor="followup_envia_no_assistido" className="text-sm font-medium">
+                  {t("O follow-up deste agente envia mesmo no modo assistido")}
+                </Label>
+                <p data-testid="operador-followup-envia-no-assistido-ajuda" className="text-xs text-muted-foreground">
+                  {t(
+                    "Ligado, as mensagens da régua de follow-up deste agente saem de verdade, mesmo com o agente no modo assistido e com o número ainda restrito à lista de teste. A conversa com o cliente não muda: a IA continua sem responder e sem sugerir resposta. Pedido para parar, pessoa no comando e canal desativado continuam barrando o envio.",
                   )}
                 </p>
               </div>

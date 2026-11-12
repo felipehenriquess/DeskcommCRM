@@ -81,6 +81,12 @@ export interface PublishedAgentConfig {
    * Opcional: quem consome lê com `=== true`.
    */
   organizarComAtendimentoHumano?: boolean;
+  /**
+   * O follow-up deste agente ENVIA mesmo no modo assistido e atravessa o gate quando o
+   * bloqueio é só o da allowlist/pré-go-live (`ai_agent_versions.followup_envia_no_assistido`,
+   * migration 9338, padrão DESLIGADO). O inbound não muda. Quem consome lê com `=== true`.
+   */
+  followupEnviaNoAssistido?: boolean;
   proposalAiDraftEnabled: boolean;
   splitMessages: boolean;
   splitMaxChars: number;
@@ -263,6 +269,7 @@ interface Row {
   handoff_tool_enabled: boolean;
   handoff_legal_enabled: boolean;
   organizar_com_atendimento_humano: boolean | null;
+  followup_envia_no_assistido: boolean | null;
   proposal_ai_draft_enabled: boolean;
   split_messages: boolean;
   split_max_chars: number;
@@ -304,6 +311,7 @@ const SELECT_AGENT_CONFIG_COLUMNS = `a.operation_mode,a.paused_at,a.operation_re
             v.handoff_tool_enabled,
             v.handoff_legal_enabled,
             v.organizar_com_atendimento_humano,
+            v.followup_envia_no_assistido,
             v.proposal_ai_draft_enabled,
             v.split_messages,
             v.split_max_chars,
@@ -386,6 +394,7 @@ function mapAgentConfigRow(r: Row): PublishedAgentConfig {
     handoffLegalEnabled: r.handoff_legal_enabled,
     // `?? false`: padrão DESLIGADO (a coluna é NOT NULL default false num clone atualizado).
     organizarComAtendimentoHumano: r.organizar_com_atendimento_humano ?? false,
+    followupEnviaNoAssistido: r.followup_envia_no_assistido ?? false,
     proposalAiDraftEnabled: r.proposal_ai_draft_enabled,
     splitMessages: r.split_messages,
     splitMaxChars: r.split_max_chars,

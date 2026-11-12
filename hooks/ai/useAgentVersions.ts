@@ -29,6 +29,7 @@ export interface AgentVersionRow {
   image_vision_enabled: boolean;
   /** O Operador organiza o card também quando uma pessoa atende (9242). Desligado por padrão. */
   organizar_com_atendimento_humano: boolean;
+  followup_envia_no_assistido: boolean;
   proposal_ai_draft_enabled: boolean;
   cases_enabled: boolean;
   operator_enabled: boolean;

@@ -60,6 +60,8 @@ describe("varredura de silêncio com teto", () => {
       new Date(AGORA.getTime() - 10 * MIN).toISOString(),
       [],
       new Date(AGORA.getTime() - 60 * MIN).toISOString(),
+      // 9338: sem a flag `followup_envia_no_assistido` no agente, a leitura é a de sempre.
+      { liberaAllowlist: false },
     );
   });
 

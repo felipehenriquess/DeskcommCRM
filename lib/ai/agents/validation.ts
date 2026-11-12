@@ -244,6 +244,7 @@ const versionShapeSchema = z
     // Chave do Operador (migration 9242): organizar o card também quando uma pessoa atende.
     // DESLIGADA por padrão — quem não mexer fica com o comportamento de antes.
     organizar_com_atendimento_humano: z.boolean().default(false),
+    followup_envia_no_assistido: z.boolean().default(false),
     proposal_ai_draft_enabled: z.boolean().default(true),
     cases_enabled: z.boolean().default(false),
     // Onda 4 — quebra a resposta em bolhas curtas (splitIntoBubbles) espaçadas
@@ -363,6 +364,7 @@ export const versionPatchSchema = versionShapeSchema
     handoff_legal_enabled: versionShapeSchema.shape.handoff_legal_enabled.removeDefault(),
     image_vision_enabled: versionShapeSchema.shape.image_vision_enabled.removeDefault(),
     organizar_com_atendimento_humano: versionShapeSchema.shape.organizar_com_atendimento_humano.removeDefault(),
+    followup_envia_no_assistido: versionShapeSchema.shape.followup_envia_no_assistido.removeDefault(),
     proposal_ai_draft_enabled: versionShapeSchema.shape.proposal_ai_draft_enabled.removeDefault(),
     cases_enabled: versionShapeSchema.shape.cases_enabled.removeDefault(),
     split_messages: versionShapeSchema.shape.split_messages.removeDefault(),

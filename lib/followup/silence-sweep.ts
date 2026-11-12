@@ -161,6 +161,7 @@ import {
   noDeGatilhoDoGrafo,
   type FollowupGateDb,
   type NoDeGatilho,
+  agenteDoPointerEnviaNoAssistido,
 } from "./agent-followup-gate";
 import { emPausaDeReentrada, type BaseDaPausa, type FatosDaReentrada } from "./pausa-de-reentrada";
 import { contatosQueORetornoSegura, folgaDepoisDoRetorno } from "./retorno-segura-o-fluxo";
@@ -201,7 +202,14 @@ export interface SilenceSweepDb {
    * Contact ids da org sem inbound desde `cutoffIso` (inclusive); `segments` vazio = todos.
    * Com `desdeIso`, só quem falou pela última vez DEPOIS dele (o teto do silêncio).
    */
-  loadSilentContactIds(orgId: string, cutoffIso: string, segments: string[], desdeIso?: string): Promise<string[]>;
+  loadSilentContactIds(
+    orgId: string,
+    cutoffIso: string,
+    segments: string[],
+    desdeIso?: string,
+    /** 9338: o agente que arma o pointer tem `followup_envia_no_assistido`. */
+    opcoes?: { liberaAllowlist: boolean },
+  ): Promise<string[]>;
   /**
    * Abre a janela em que a leitura de conversas do silêncio pode ser
    * compartilhada entre ponteiros (#4311). `runSilenceSweep` abre antes do laço
@@ -362,6 +370,19 @@ export interface SilenceSweepDeps {
   clock: () => Date;
 }
 
+/**
+ * O contato passa no gate da varredura? A mesma regra do atendimento de entrada, com UMA
+ * exceção (9338): quando o agente que arma o fluxo tem `followup_envia_no_assistido`, o
+ * bloqueio SÓ de allowlist / pré-go-live não barra a inscrição. Qualquer outro veto barra.
+ */
+export function contatoPassaNoGateDaVarredura(
+  v: { permitidoPeloGate: boolean; bloqueioPorAllowlist: boolean },
+  liberaAllowlist: boolean,
+): boolean {
+  if (v.permitidoPeloGate) return true;
+  return liberaAllowlist && v.bloqueioPorAllowlist;
+}
+
 export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSweepSummary> {
   const { db, gateDb, clock } = deps;
   const summary: SilenceSweepSummary = {
@@ -428,7 +449,10 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
         pointer.max_silence_minutes && pointer.max_silence_minutes > pointer.threshold_minutes
           ? new Date(clock().getTime() - pointer.max_silence_minutes * 60_000).toISOString()
           : undefined;
-      const contactIds = await db.loadSilentContactIds(pointer.organization_id, cutoffIso, pointer.segments, desdeIso);
+      const liberaAllowlist = await agenteDoPointerEnviaNoAssistido(gateDb, pointer.organization_id, agentId);
+      const contactIds = await db.loadSilentContactIds(pointer.organization_id, cutoffIso, pointer.segments, desdeIso, {
+        liberaAllowlist,
+      });
       if (contactIds.length === 0) continue;
 
       // #3852: o número em que cada silencioso conversou. Sem isso, o fluxo do
@@ -734,7 +758,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
       return pointers;
     },
 
-    async loadSilentContactIds(orgId, cutoffIso, segments, desdeIso) {
+    async loadSilentContactIds(orgId, cutoffIso, segments, desdeIso, opcoes) {
       // last_inbound_at é POR CONVERSA; o enrollment é POR CONTATO — reduz
       // client-side pro MAIS RECENTE `last_inbound_at` entre as conversas do
       // contato (um contato com 2+ channel_sessions não pode ser marcado
@@ -767,6 +791,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
           tags: string[];
           blocked: boolean;
           permitidoPeloGate: boolean;
+          bloqueioPorAllowlist: boolean;
           pessoaNoComando: boolean;
           respondido: boolean;
           /** Número da conversa do inbound vencedor — a que o enrollment pinará (#3852). */
@@ -819,6 +844,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
             tags: row.contacts?.tags ?? [],
             blocked: row.contacts?.is_blocked ?? false,
             permitidoPeloGate: acesso.permite,
+            bloqueioPorAllowlist: acesso.bloqueioPorAllowlist === true,
             // Os três vetos que valem sempre no atendimento (`decidirElegibilidade`),
             // lidos à parte: quem decide se barram o fluxo é a política de handoff dele.
             // POR CONVERSA, e é a conversa do inbound vencedor: responder em
@@ -846,7 +872,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
         // A mesma regra do atendimento de entrada vale antes de criar o
         // enrollment: no pré-go-live só testadores avançam; no allowlist comum
         // continua valendo a autorização temporária da origem.
-        if (!v.permitidoPeloGate) continue;
+        if (!contatoPassaNoGateDaVarredura(v, opcoes?.liberaAllowlist === true)) continue;
         if (v.at > cutoff) continue; // conversou depois do corte — não é silêncio
         if (desde !== null && v.at < desde) continue; // silêncio antigo demais para este fluxo
         if (segments.length > 0 && !segments.some((s) => v.tags.includes(s))) continue;

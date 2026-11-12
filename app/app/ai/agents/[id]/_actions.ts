@@ -360,6 +360,7 @@ export async function createMcpAgentAction(
     handoff_legal_enabled: v.handoff_legal_enabled,
     image_vision_enabled: v.image_vision_enabled,
     organizar_com_atendimento_humano: v.organizar_com_atendimento_humano,
+    followup_envia_no_assistido: v.followup_envia_no_assistido,
     proposal_ai_draft_enabled: v.proposal_ai_draft_enabled,
     cases_enabled: v.cases_enabled,
     split_messages: v.split_messages,

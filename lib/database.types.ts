@@ -1128,6 +1128,7 @@ export type Database = {
           handoff_keywords: string[];
           handoff_legal_enabled: boolean;
           organizar_com_atendimento_humano: boolean;
+          followup_envia_no_assistido: boolean;
           handoff_tool_enabled: boolean;
           history_message_window: number;
           history_token_window: number;
@@ -1173,6 +1174,7 @@ export type Database = {
           handoff_keywords?: string[];
           handoff_legal_enabled?: boolean;
           organizar_com_atendimento_humano?: boolean;
+          followup_envia_no_assistido?: boolean;
           handoff_tool_enabled?: boolean;
           history_message_window?: number;
           history_token_window?: number;
@@ -1217,6 +1219,7 @@ export type Database = {
           handoff_keywords?: string[];
           handoff_legal_enabled?: boolean;
           organizar_com_atendimento_humano?: boolean;
+          followup_envia_no_assistido?: boolean;
           handoff_tool_enabled?: boolean;
           history_message_window?: number;
           history_token_window?: number;

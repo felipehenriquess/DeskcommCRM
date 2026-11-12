@@ -49,6 +49,22 @@ function tagsDe(raw: unknown): string[] {
 }
 
 /**
+ * As versões que ARMAM um pointer de follow-up: só a VIGENTE (`ai_agents.published_version_id`)
+ * de agente sem pausa e sem arquivamento — a mesma regra de `createSupabaseFollowupGateDb`.
+ * Ler toda versão `status='published'` deixava uma versão velha (08/11/2026) armando o pointer.
+ */
+export const SQL_VERSOES_QUE_ARMAM_FOLLOWUP = `select v.agent_id, v.id, v.followup
+   from ai_agent_versions v
+   join ai_agents a
+     on a.organization_id = v.organization_id
+    and a.id = v.agent_id
+    and a.published_version_id = v.id
+  where v.organization_id = $1
+    and v.status = 'published'
+    and a.paused_at is null
+    and a.archived_at is null`;
+
+/**
  * `true` = não enfileirar `inbound_turn`; o follow-up de retorno fala.
  */
 export async function deveCederTurnoAoRetorno(
@@ -177,8 +193,7 @@ export async function deveCederTurnoAoRetorno(
       agent_id: string;
       followup: { enabled?: unknown; flow_pointer_ids?: unknown } | null;
     }>(
-      `select agent_id, followup from ai_agent_versions
-        where organization_id = $1 and status = 'published'`,
+      SQL_VERSOES_QUE_ARMAM_FOLLOWUP,
       [pedido.organizationId],
     );
     // Qual agente arma cada ponteiro. O gate só lê "é nulo ou não", então não

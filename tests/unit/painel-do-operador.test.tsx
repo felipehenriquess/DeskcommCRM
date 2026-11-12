@@ -44,6 +44,8 @@ function renderPainel(overrides: Partial<React.ComponentProps<typeof PainelDoOpe
     onEnabledChange: vi.fn(),
     organizarComAtendimentoHumano: false,
     onOrganizarComAtendimentoHumanoChange: vi.fn(),
+    followupEnviaNoAssistido: false,
+    onFollowupEnviaNoAssistidoChange: vi.fn(),
     model: "",
     onModelChange: vi.fn(),
     provider: "anthropic",
@@ -221,5 +223,20 @@ describe("painel do Operador — a chave do atendimento humano", () => {
     expect(chave).toHaveAttribute("aria-checked", "true");
     fireEvent.click(chave);
     expect(props.onOrganizarComAtendimentoHumanoChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("painel do Operador — o follow-up que envia no assistido (9338)", () => {
+  it("só aparece com o Operador ligado", () => {
+    renderPainel({ enabled: false });
+    expect(screen.queryByTestId("operador-followup-envia-no-assistido")).toBeNull();
+  });
+
+  it("nasce desligada e clicar nela avisa quem cuida do formulário", () => {
+    const props = renderPainel({ enabled: true, followupEnviaNoAssistido: false });
+    const chave = screen.getByTestId("operador-followup-envia-no-assistido");
+    expect(chave).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(chave);
+    expect(props.onFollowupEnviaNoAssistidoChange).toHaveBeenCalledWith(true);
   });
 });

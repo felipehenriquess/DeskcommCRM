@@ -136,6 +136,17 @@ export function agenteDoGatilhoAutomatico(
   return { agentId: null, barrado: true };
 }
 
+/** O agente que arma este pointer tem `followup_envia_no_assistido` (9338)? */
+export async function agenteDoPointerEnviaNoAssistido(
+  db: FollowupGateDb,
+  orgId: string,
+  agentId: string | null,
+): Promise<boolean> {
+  if (agentId === null) return false;
+  const agentes = await db.loadEnabledPublishedFollowupAgents(orgId);
+  return agentes.find((a) => a.agentId === agentId)?.enviaNoAssistido === true;
+}
+
 export async function decidirAgenteDoEnrollmentAutomatico(
   db: FollowupGateDb,
   orgId: string,
@@ -167,6 +178,8 @@ export interface EnabledFollowupAgent {
    * nunca é escolhido "por eliminação" para um número que não é o dele.
    */
   channelSessionIds?: readonly string[];
+  /** `followup_envia_no_assistido` da versão vigente (9338). Ausente = desligada. */
+  enviaNoAssistido?: boolean;
 }
 
 /** Interface estreita de DB — mesma doutrina de `AdminClient`/`ReactivityAdminClient`
@@ -334,16 +347,35 @@ async function numerosDosRoteadores(
 export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGateDb {
   return {
     async loadEnabledPublishedFollowupAgents(orgId) {
+      const { data: agentes, error: erroAgentes } = await admin
+        .from("ai_agents")
+        .select("id, published_version_id, paused_at, archived_at")
+        .eq("organization_id", orgId);
+      if (erroAgentes) throw new Error(`followup_gate_query_failed: ${erroAgentes.message}`);
+      // A regra mora AQUI, e não só no filtro da consulta: o mesmo critério vale para
+      // qualquer linha que chegue, e o teste o exercita com linhas de verdade.
+      const vigentePorAgente = new Map<string, string>();
+      for (const a of (agentes ?? []) as Array<{
+        id: string;
+        published_version_id: string | null;
+        paused_at: string | null;
+        archived_at: string | null;
+      }>) {
+        if (a.published_version_id && !a.paused_at && !a.archived_at) vigentePorAgente.set(a.id, a.published_version_id);
+      }
+      if (vigentePorAgente.size === 0) return [];
+
       const { data, error } = await admin
         .from("ai_agent_versions")
-        .select("agent_id, followup, channel_session_id")
+        .select("agent_id, followup, channel_session_id, followup_envia_no_assistido")
         .eq("organization_id", orgId)
-        .eq("status", "published");
+        .eq("status", "published")
+        .in("id", [...vigentePorAgente.values()]);
       if (error) throw new Error(`followup_gate_query_failed: ${error.message}`);
 
       // Um agente tem no máximo 1 versão publicada; ainda assim agrego por
       // agent_id (defensivo) unindo os pointers habilitados.
-      const byAgent = new Map<string, Set<string>>();
+      const byAgent = new Map<string, { ids: Set<string>; enviaNoAssistido: boolean }>();
       // O número de cada agente vem da MESMA linha — nenhuma ida a mais ao banco.
       // Duas versões publicadas em números DIFERENTES somam as duas entradas:
       // com a lista, "ambíguo" deixou de ser um estado (era o que virava "canal
@@ -353,6 +385,7 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
         agent_id: string;
         followup: FollowupColumnShape | null;
         channel_session_id: string | null;
+        followup_envia_no_assistido?: boolean | null;
       }>) {
         const f = row.followup;
         if (!f || f.enabled !== true || !Array.isArray(f.flow_pointer_ids)) continue;
@@ -361,19 +394,20 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
           if (!doAgente.includes(row.channel_session_id)) doAgente.push(row.channel_session_id);
           canais.set(row.agent_id, doAgente);
         }
-        const set = byAgent.get(row.agent_id) ?? new Set<string>();
+        const ids = new Set<string>();
         for (const id of f.flow_pointer_ids) {
-          if (typeof id === "string") set.add(id);
+          if (typeof id === "string") ids.add(id);
         }
-        if (set.size > 0) byAgent.set(row.agent_id, set);
+        if (ids.size > 0) byAgent.set(row.agent_id, { ids, enviaNoAssistido: row.followup_envia_no_assistido === true });
       }
       if (byAgent.size === 0) return [];
 
       const dosRoteadores = await numerosDosRoteadores(admin, orgId, [...byAgent.keys()]);
-      return [...byAgent].map(([agentId, ids]) => ({
+      return [...byAgent].map(([agentId, v]) => ({
         agentId,
-        pointerIds: [...ids],
+        pointerIds: [...v.ids],
         channelSessionIds: [...new Set([...(canais.get(agentId) ?? []), ...(dosRoteadores.get(agentId) ?? [])])],
+        enviaNoAssistido: v.enviaNoAssistido,
       }));
     },
   };

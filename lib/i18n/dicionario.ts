@@ -8297,6 +8297,12 @@ export const DICIONARIO: Traducoes = {
   "O contato já está em um funil ativo — esta ação não inscreve duas vezes.": {
     es: "El contacto ya está en un embudo activo, así que esta acción no lo inscribe de nuevo.",
   },
+  "O follow-up deste agente envia mesmo no modo assistido": {
+    es: "El seguimiento de este agente envía incluso en el modo asistido",
+  },
+  "Ligado, as mensagens da régua de follow-up deste agente saem de verdade, mesmo com o agente no modo assistido e com o número ainda restrito à lista de teste. A conversa com o cliente não muda: a IA continua sem responder e sem sugerir resposta. Pedido para parar, pessoa no comando e canal desativado continuam barrando o envio.": {
+    es: "Activado, los mensajes de la secuencia de seguimiento de este agente salen de verdad, incluso con el agente en modo asistido y con el número aún restringido a la lista de prueba. La conversación con el cliente no cambia: la IA sigue sin responder y sin sugerir respuesta. La solicitud de no recibir, una persona a cargo y el canal desactivado siguen bloqueando el envío.",
+  },
   "Organizar o card também quando uma pessoa atende": {
     es: "Organizar la tarjeta también cuando una persona atiende",
   },
