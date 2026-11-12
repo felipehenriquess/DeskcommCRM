@@ -196,10 +196,25 @@ const CELULAR: WahaPayload = {
   timestamp: 1_760_000_000,
 };
 
+/** A fronteira vigente da conversa, como `readCurrentServiceBoundary` a devolve. */
+const FRONTEIRA = {
+  organization_id: "org-1", contact_id: "contato-1", conversation_id: "conversa-1",
+  service_revision: 3, demanda_id: "demanda-1", demanda_revision: 1,
+};
+/** O pool da requisição: a leitura da fronteira e a pergunta "já há operator_turn pendente?". */
+function poolDaRequisicao(o: { pendente?: boolean; status?: string } = {}) {
+  return async (sql: string) => {
+    if (/from conversations c/.test(sql)) {
+      return { rows: [{ ...FRONTEIRA, status: o.status ?? "open", demanda_fechada_em: null }] };
+    }
+    return { rows: o.pendente ? [{ "?column?": 1 }] : [] };
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.agente.mockResolvedValue({ agentId: "agente-1", operatorEnabled: true, organizarComAtendimentoHumano: true });
-  mocks.query.mockResolvedValue({ rows: [] }); // nenhum operator_turn pendente
+  mocks.query.mockImplementation(poolDaRequisicao()); // conversa aberta, nenhum operator_turn pendente
   mocks.enqueue.mockResolvedValue({ job: { id: "op-1" }, deduped: false });
 });
 
@@ -219,15 +234,19 @@ describe("fala humana de saída (fromMe, não-eco)", () => {
       leadId: "contato-1",
       // dedup pela MENSAGEM: a mesma fala reentregue pelo webhook não gera segundo Operador
       sourceEventId: messages[0]!.id,
-      payload: { conversation_id: "conversa-1", origin_job_id: messages[0]!.id, agent_id: "agente-1", trigger: "fala_humana" },
+      // a fronteira VIGENTE vai pronta: sem job anterior (`origin_job_id`) e a fala é outbound
+      // (sem `messages.service_revision`), então nem `origin_job_id` nem `inbound_message_id` serviriam
+      payload: { conversation_id: "conversa-1", agent_id: "agente-1", trigger: "fala_humana", service_boundary: FRONTEIRA },
     });
+    expect(entrada.payload).not.toHaveProperty("origin_job_id");
+    expect(entrada.payload).not.toHaveProperty("inbound_message_id");
     const atraso = (entrada.runAfter as Date).getTime() - antes;
     expect(atraso).toBeGreaterThanOrEqual(59_000);
     expect(atraso).toBeLessThanOrEqual(62_000);
   });
 
   it("DEBOUNCE: já há operator_turn pendente deste contato → não enfileira outro", async () => {
-    mocks.query.mockResolvedValue({ rows: [{ "?column?": 1 }] });
+    mocks.query.mockImplementation(poolDaRequisicao({ pendente: true }));
     const { admin, messages } = bancoDeMentira();
 
     await dispatchWahaEvent(admin as never, SESSION as never, envelope(CELULAR), "req-1");
@@ -235,7 +254,7 @@ describe("fala humana de saída (fromMe, não-eco)", () => {
     expect(messages, "a mensagem tem de ser gravada de qualquer jeito").toHaveLength(1);
     expect(mocks.enqueue).not.toHaveBeenCalled();
     // a pergunta é POR CONTATO e só sobre operator_turn pendente
-    const [sql, params] = mocks.query.mock.calls[0]! as [string, unknown[]];
+    const [sql, params] = mocks.query.mock.calls.find(([q]) => /operator_turn/.test(String(q)))! as [string, unknown[]];
     expect(sql).toMatch(/kind = 'operator_turn'/);
     expect(sql).toMatch(/status = 'pending'/);
     expect(params).toEqual(["org-1", "contato-1"]);
@@ -246,7 +265,7 @@ describe("fala humana de saída (fromMe, não-eco)", () => {
     await dispatchWahaEvent(admin as never, SESSION as never, envelope(CELULAR), "req-1");
     expect(mocks.enqueue).toHaveBeenCalledOnce();
 
-    mocks.query.mockResolvedValue({ rows: [{ "?column?": 1 }] }); // a 1ª agora está pendente
+    mocks.query.mockImplementation(poolDaRequisicao({ pendente: true })); // a 1ª agora está pendente
     await dispatchWahaEvent(
       admin as never,
       SESSION as never,
@@ -254,6 +273,14 @@ describe("fala humana de saída (fromMe, não-eco)", () => {
       "req-2",
     );
     expect(mocks.enqueue, "o debounce não segurou a rajada").toHaveBeenCalledOnce();
+  });
+
+  it("conversa encerrada → não enfileira (o worker recusaria a fronteira)", async () => {
+    mocks.query.mockImplementation(poolDaRequisicao({ status: "closed" }));
+    const { admin, messages } = bancoDeMentira();
+    await dispatchWahaEvent(admin as never, SESSION as never, envelope(CELULAR), "req-1");
+    expect(messages, "a mensagem tem de ser gravada de qualquer jeito").toHaveLength(1);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 
   it("papel do Operador desligado → não enfileira", async () => {

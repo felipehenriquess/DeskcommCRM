@@ -70,8 +70,13 @@ import { type Idioma } from '@/lib/i18n/idiomas';
 export const operatorTurnPayloadSchema = z
   .object({
     conversation_id: z.string().uuid(),
-    /** job do turno do Conversador que originou este — correlação no trace. */
-    origin_job_id: z.string().uuid(),
+    /**
+     * Job do turno do Conversador que originou este — correlação no trace.
+     * Ausente quando o trigger é `fala_humana`: nesse caminho o Operador é
+     * acordado por uma mensagem de saída do humano, não por um job anterior,
+     * e o `service_boundary` (a fronteira vigente da conversa) vem pronto no payload.
+     */
+    origin_job_id: z.string().uuid().optional(),
     agent_id: z.string().uuid().nullable().default(null),
   })
   .passthrough();
@@ -300,12 +305,14 @@ export async function lerDeclaracaoDoTurno(
   tenantId: string,
   leadId: string,
   /**
-   * O job do turno do Conversador que originou este. OBRIGATÓRIO de propósito:
-   * com parâmetro opcional o compilador aceitaria o call site que esquece a
-   * chave, que é exatamente o defeito que isto conserta.
+   * O job do turno do Conversador que originou este. Obrigatório para turnos
+   * normais (inbound/followup); `null` quando o trigger é `fala_humana` — nesse
+   * caminho não há job anterior e o checkpoint não existe, então retornamos
+   * `declaracao: null` diretamente (mesmo resultado que `checkpointDoJob` devolveria).
    */
-  originJobId: string,
+  originJobId: string | null,
 ): Promise<{ declaracao: DeclaracaoDoTurno | null; houveCheckpoint: boolean }> {
+  if (originJobId === null) return { declaracao: null, houveCheckpoint: false };
   const checkpoint = await checkpointDoJob(db, tenantId, leadId, originJobId);
   if (checkpoint === null) return { declaracao: null, houveCheckpoint: false };
   if (checkpoint.declaracao === null) return { declaracao: null, houveCheckpoint: true };
@@ -353,11 +360,14 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
       throw new Error('operator_turn sem contact_id — o CHECK da fila deveria impedir');
     }
     const payload = operatorTurnPayloadSchema.parse(job.payload);
+    // Normaliza undefined → null para uso uniforme nos call sites.
+    // `fala_humana` não tem job anterior; os demais triggers sempre enviam o campo.
+    const originJobId: string | null = payload.origin_job_id ?? null;
     const log = withFields(deps.log, {
       job_id: job.id,
       tenant_id: tenantId,
       lead_id: leadId,
-      origin_job_id: payload.origin_job_id,
+      origin_job_id: originJobId,
     });
 
     // Um humano assumiu ENTRE o turno do Conversador e este job. O Operador é
@@ -396,7 +406,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           tenantId,
           leadId,
           jobId: job.id,
-          originJobId: payload.origin_job_id,
+          originJobId: originJobId,
           conversationId: payload.conversation_id,
           agentId: payload.agent_id,
           desfecho: { tipo: 'pulado', porque: 'handoff_humano' },
@@ -426,7 +436,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
       pool,
       tenantId,
       leadId,
-      payload.origin_job_id,
+      originJobId,
     );
     const promessas = promessasEmAberto(declaracao);
 
@@ -443,7 +453,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           tenantId,
           leadId,
           jobId: job.id,
-          originJobId: payload.origin_job_id,
+          originJobId: originJobId,
           conversationId: payload.conversation_id,
           agentId: payload.agent_id,
           desfecho: { tipo: 'pulado', porque: 'sem_agente' },
@@ -485,7 +495,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           tenantId,
           leadId,
           jobId: job.id,
-          originJobId: payload.origin_job_id,
+          originJobId: originJobId,
           conversationId: payload.conversation_id,
           agentId: payload.agent_id,
           desfecho: decisao.desfecho,
@@ -622,7 +632,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         tenantId,
         leadId,
         jobId: job.id,
-        originJobId: payload.origin_job_id,
+        originJobId: originJobId,
         conversationId: payload.conversation_id,
         agentId: payload.agent_id,
         desfecho: { tipo: 'agiu', ferramentas: ferramentasChamadas.length },
@@ -760,7 +770,7 @@ export async function registrarDesfecho(
     tenantId: string;
     leadId: string;
     jobId: string;
-    originJobId: string;
+    originJobId: string | null;
     conversationId: string;
     agentId: string | null;
     desfecho: DesfechoDoOperador;

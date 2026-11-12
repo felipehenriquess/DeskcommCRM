@@ -35,7 +35,7 @@ import { getWahaClient } from "@/lib/waha/client";
 import { lerBloqueioDeChamadas } from "@/lib/organizacao/bloqueio-de-chamadas";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { loadConversationAgentConfig } from "@/lib/agent-engine/agent/agent-config";
-import { enfileirarOperadorComEspera } from "@/lib/agent-engine/agent/operador-com-espera";
+import { enfileirarOperadorPelaFalaHumana } from "@/lib/agent-engine/agent/operador-com-espera";
 import { acelerarPipelineDeEventos } from "@/lib/dev/kick-local-pipeline";
 import { canonicalPhoneBR } from "@/lib/channels/phone-variants";
 import { estamparAtribuicaoDoContato, metadataDoAnuncio } from "@/lib/leads/atribuicao-de-anuncio";
@@ -1986,15 +1986,11 @@ async function enfileirarOperadorDaFalaHumana(
     const pool = getRequestPool();
     const agentConfig = await loadConversationAgentConfig(pool, session.organization_id, conversationId, session.id);
     if (agentConfig === null || !agentConfig.operatorEnabled || agentConfig.organizarComAtendimentoHumano !== true) return;
-    await enfileirarOperadorComEspera(pool, session.organization_id, {
+    await enfileirarOperadorPelaFalaHumana(pool, session.organization_id, {
       contactId,
-      sourceEventId: messageId,
-      payload: {
-        conversation_id: conversationId,
-        origin_job_id: messageId,
-        agent_id: agentConfig.agentId,
-        trigger: "fala_humana",
-      },
+      conversationId,
+      messageId,
+      agentId: agentConfig.agentId,
     });
   } catch (err) {
     logger.warn("waha.ingest: operador nao enfileirado (a ingestao segue)", {

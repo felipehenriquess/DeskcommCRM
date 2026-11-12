@@ -13,6 +13,8 @@
  * Um módulo só: duas cópias desta pergunta divergem na primeira vez que alguém mexer numa.
  * Quem chama decide ANTES se a chave está ligada; aqui só mora a espera.
  */
+import { assertCurrentServiceBoundary, type ServiceBoundary } from '@/lib/atendimento/fronteira';
+import { readCurrentServiceBoundary } from '@/lib/atendimento/fronteira-server';
 import type { Queryable } from '../queue/queue';
 import { enqueueJob } from '../queue/queue';
 
@@ -40,4 +42,48 @@ export async function enfileirarOperadorComEspera(
     payload: entrada.payload,
   });
   return { enfileirado: true, deduped };
+}
+
+/**
+ * A fala HUMANA de saída (`fromMe`, não-eco, pelo celular) acorda o Operador.
+ * Quem chama já conferiu a chave `organizar_com_atendimento_humano`.
+ *
+ * A fronteira do atendimento vai PRONTA no payload (`service_boundary`), lida da
+ * conversa agora. Não há job anterior para `origin_job_id`, e a fala é OUTBOUND:
+ * só a recebida ganha `messages.service_revision`, então `inbound_message_id`
+ * também deixaria `fn_job_service_boundary` sem fronteira — e o worker cancelaria
+ * 100% dos turnos com `service_boundary_stale` (produção, 08–11/11/2026).
+ * Conversa encerrada, demanda fechada ou sem fronteira: não enfileira; é a mesma
+ * régua que o worker aplicaria (`assertCurrentServiceBoundary`).
+ */
+export async function enfileirarOperadorPelaFalaHumana(
+  db: Queryable,
+  organizationId: string,
+  entrada: { contactId: string; conversationId: string; messageId: string; agentId: string | null },
+): Promise<{ enfileirado: boolean; deduped: boolean }> {
+  const atual = await readCurrentServiceBoundary(db, organizationId, entrada.conversationId);
+  if (!atual || atual.contact_id !== entrada.contactId) return { enfileirado: false, deduped: false };
+  const fronteira: ServiceBoundary = {
+    organization_id: atual.organization_id,
+    contact_id: atual.contact_id,
+    conversation_id: atual.conversation_id,
+    service_revision: atual.service_revision,
+    demanda_id: atual.demanda_id,
+    demanda_revision: atual.demanda_revision,
+  };
+  try {
+    assertCurrentServiceBoundary(fronteira, atual);
+  } catch {
+    return { enfileirado: false, deduped: false };
+  }
+  return enfileirarOperadorComEspera(db, organizationId, {
+    contactId: entrada.contactId,
+    sourceEventId: entrada.messageId,
+    payload: {
+      conversation_id: entrada.conversationId,
+      agent_id: entrada.agentId,
+      trigger: 'fala_humana',
+      service_boundary: fronteira,
+    },
+  });
 }
