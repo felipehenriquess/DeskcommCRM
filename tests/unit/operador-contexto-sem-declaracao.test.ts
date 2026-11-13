@@ -14,6 +14,8 @@
  *   C4 — "agiu" só com ferramenta de escrita; "só leu" e "nada a fazer" com porquê;
  *        o negócio ativo e quantos o contato tem vão ao `event_log`.
  */
+import { createHash } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -142,15 +144,15 @@ describe("C1/C3 — briefing do turno sem declaração", () => {
     expect(texto).toContain(ROTEIRO_SEM_DECLARACAO.trim());
   });
 
-  it("o roteiro é o B-v2, como veio do Prompts (decisão do Felipe no C5: encerrado só sinaliza)", () => {
-    expect(ROTEIRO_SEM_DECLARACAO).toContain("nunca mova nem reabra");
-    // Única mudança sobre o B-v2: o passo 7 (o registro é a resposta final, guardada pelo código).
-    expect(ROTEIRO_SEM_DECLARACAO).toContain(
-      "7. Termine com 1–2 frases: fatos novos e motivo; nunca CPF, documento, senha, dado de saúde ou telefone.",
-    );
-    expect(ROTEIRO_SEM_DECLARACAO).not.toContain("7. Registre, em poucas linhas");
-    expect(ROTEIRO_SEM_DECLARACAO).toContain("6. Card encerrado (ganho ou perdido): nunca mova nem reabra.");
-    expect(ROTEIRO_SEM_DECLARACAO).not.toContain("reabra e mova só se");
+  it("o roteiro é o B-v3 do Prompts, com 'card' → 'negócio' nos passos 3–6 (só a palavra)", () => {
+    // Fonte: roteiro-B-v3.md (sha256 d56f3ef7…, 1556 caracteres). Este sha é o do
+    // texto colado, já com a troca da palavra; qualquer outra mudança o quebra.
+    expect(createHash("sha256").update(ROTEIRO_SEM_DECLARACAO).digest("hex")).toBe("bf2ca90602e0244a25eca9f17b13b1b71c0e193f41c1c5618b8c0ddcb481907b");
+    expect(ROTEIRO_SEM_DECLARACAO).toHaveLength(1571);
+    expect(ROTEIRO_SEM_DECLARACAO).toContain("6. Negócio encerrado (ganho ou perdido): nunca mova nem reabra.");
+    expect(ROTEIRO_SEM_DECLARACAO).toContain("2. Contato sem nenhum negócio: não liste nem mexa em negócio; só faça o registro do passo 7.");
+    expect(ROTEIRO_SEM_DECLARACAO).toContain("7. Termine com 1–2 frases:");
+    expect(ROTEIRO_SEM_DECLARACAO.toLowerCase()).not.toContain("card");
   });
 
   it("os identificadores vêm ANTES do roteiro (ele diz 'o conversation_id acima') e o registro não vai para a descrição", () => {

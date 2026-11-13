@@ -195,22 +195,23 @@ export function renderBriefingDoOperador(
 // leu e parou. Aqui o turno passa a levar o que ele precisaria buscar sozinho.
 
 /**
- * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. É o roteiro B-v2
- * (Prompts · Kanbro, 13/11/2026; revisado pelo QA), colado como veio, com UMA
- * mudança aprovada: o passo 7 vira "termine com 1–2 frases", porque o registro é
- * a resposta final e quem o guarda é o código. Não editar a redação aqui. Decisão de produto (C5): negócio encerrado só é SINALIZADO,
+ * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. É o roteiro B-v3
+ * (Prompts · Kanbro, 13/11/2026; revisado pelo QA): usa a conversa e os negócios
+ * que o briefing já traz, e o passo 7 é a resposta final, que o código guarda.
+ * Colado como veio, com "card" → "negócio" nos passos 3–6 (só a palavra, para
+ * um termo só no briefing). Não editar a redação aqui. Decisão de produto (C5): negócio encerrado só é SINALIZADO,
  * nunca movido nem reaberto — e isso não depende só deste texto: ver
  * `travarMovimentoEmEncerrado`.
  */
 export const ROTEIRO_SEM_DECLARACAO = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
 
-1. Leia a conversa (crm_get_conversation_history com o conversation_id acima). Considere as mensagens do cliente e as da equipe.
-2. Liste todos os cards deste contato (crm_list_leads com o contact_id acima). O contato pode ter mais de um card. Veja a etapa de cada um e o que cada etapa significa (crm_list_stages traz a descrição de cada etapa do funil).
-3. Para cada card, compare a etapa atual com o que a conversa sustenta hoje.
-4. Mova um card (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
-5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual card ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
-6. Card encerrado (ganho ou perdido): nunca mova nem reabra. Se a conversa mostrar retomada, apenas registre isso como sinal para a equipe. Card encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
-7. Termine com 1–2 frases: fatos novos e motivo; nunca CPF, documento, senha, dado de saúde ou telefone.
+1. Use a conversa e a lista de negócios do contato que estão acima (etapa, critério e situação de cada um). Considere as mensagens do cliente e as da equipe. Chame a leitura da conversa (crm_get_conversation_history) só se precisar de mensagens mais antigas do que as mostradas.
+2. Contato sem nenhum negócio: não liste nem mexa em negócio; só faça o registro do passo 7.
+3. Para cada negócio, compare a etapa atual com o que a conversa sustenta hoje.
+4. Mova um negócio (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
+5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual negócio ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
+6. Negócio encerrado (ganho ou perdido): nunca mova nem reabra. Se a conversa mostrar retomada, apenas registre isso como sinal para a equipe. Negócio encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
+7. Termine com 1–2 frases: os fatos novos do caso (o que o cliente disse, enviou ou não tem) e o motivo da decisão (o que moveu e por quê, ou por que não moveu). Nunca escreva CPF, número de documento, senha, dado de saúde ou telefone.
 Não fale com o cliente.`;
 
 /**
