@@ -6,6 +6,13 @@ export interface AgentOperationContext {
   agentId: string;
   versionId: string;
   revision: string;
+  /**
+   * `operation_mode = 'automatic'` é exigido por padrão: o modo assistido existe
+   * para que a RESPOSTA AO CLIENTE passe por aprovação. Só o turno do Operador
+   * passa `false` — ele não tem ferramenta de envio, só organiza o CRM (OPS-95).
+   * Pausa, arquivamento, versão e revisão valem sempre.
+   */
+  exigeModoAutomatico?: boolean;
 }
 export function mesmaOperacao(
   a: AgentOperationContext | null | undefined,
@@ -17,7 +24,8 @@ export function mesmaOperacao(
     a.organizationId === b.organizationId &&
     a.agentId === b.agentId &&
     a.versionId === b.versionId &&
-    a.revision === b.revision
+    a.revision === b.revision &&
+    (a.exigeModoAutomatico ?? true) === (b.exigeModoAutomatico ?? true)
   );
 }
 function assert(
@@ -37,7 +45,7 @@ function assert(
     !row ||
     row.published_version_id !== c.versionId ||
     String(row.operation_revision) !== c.revision ||
-    row.operation_mode !== "automatic" ||
+    (c.exigeModoAutomatico !== false && row.operation_mode !== "automatic") ||
     row.paused_at ||
     row.archived_at
   )

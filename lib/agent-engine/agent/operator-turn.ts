@@ -918,6 +918,10 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         agentId: agentConfig.agentId,
         versionId: agentConfig.versionId,
         revision: agentConfig.operationRevision,
+        // Sem isto a guarda exigia `automatic` em toda ferramenta, leitura
+        // inclusive, e o Operador morria com `service_boundary_stale` em agente
+        // assistido (OPS-95, Talita e José, 13/11/2026).
+        exigeModoAutomatico: false,
       });
     const decisao = decidirSeRoda({ papelLigado: agentConfig.operatorEnabled, declaracao });
 
