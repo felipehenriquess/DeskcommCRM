@@ -75,6 +75,21 @@ async function fixture() {
   return { org, contact, conv, encerrado, aberto };
 }
 
+describe("QA F1 — o áudio transcrito chega ao Operador como texto", () => {
+  it("body vazio com transcrição vira a transcrição; sem transcrição continua [audio]", async () => {
+    const f = await fixture();
+    const sess = (await pool.query("select channel_session_id from conversations where id=$1", [f.conv])).rows[0].channel_session_id;
+    await pool.query(
+      `insert into messages(organization_id,conversation_id,channel_session_id,contact_id,type,direction,body,sent_via,sent_at,media_derived_text)
+       values($1,$2,$3,$4,'audio','inbound','',  'external_device', now() - interval '3 minutes','já mandei a certidão'),
+             ($1,$2,$3,$4,'audio','inbound',null,'external_device', now() - interval '2 minutes',null)`,
+      [f.org, f.conv, sess, f.contact],
+    );
+    const c = await carregarContextoDoOperador(pool, f.org, f.contact, f.conv, 20, { warn: vi.fn() });
+    expect(c.mensagens.slice(-2).map((m) => m.texto)).toEqual(["já mandei a certidão", "[audio]"]);
+  });
+});
+
 describe("carregarContextoDoOperador no banco real", () => {
   it("lê negócios (com etapa e critério) e a conversa em ordem; o ativo é o aberto", async () => {
     const f = await fixture();

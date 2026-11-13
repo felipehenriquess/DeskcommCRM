@@ -21,6 +21,7 @@ import {
   acrescentarAoRegistro,
   decisaoDoRegistro,
   entradaDoRegistro,
+  mascararDadosSensiveis,
   carregarContextoDoOperador,
   classificarDesfecho,
   registrarDesfecho,
@@ -389,5 +390,63 @@ describe("F2 — cabeçalho e entrada do registro", () => {
       "2 negócios, nenhum aberto: fato",
     );
     expect(entradaDoRegistro({ ...varios, cards: [varios.cards[1]!] }, "fato")).toBe("fato");
+  });
+});
+
+describe("QA R3 — CPF e telefone mascarados no código antes do registro", () => {
+  it.each([
+    ["CPF 123.456.789-09 enviado", "CPF [CPF] enviado"],
+    ["cpf 12345678909", "cpf [CPF/telefone]"],
+    ["ligar no (11) 98765-4321 amanhã", "ligar no [telefone] amanhã"],
+    ["whats +55 11 98765-4321", "whats [telefone]"],
+    ["fixo 3456-7890", "fixo [telefone]"],
+  ])("%s", (entrada, saida) => {
+    expect(mascararDadosSensiveis(entrada)).toBe(saida);
+  });
+
+  it("datas, anos, valores e o lead_id ficam intactos", () => {
+    const texto =
+      'lead_id=11111111-1111-4111-8111-111111111111, etapa "3. Entendendo o caso": saiu do emprego em 2019, parto em 2023; pediu R$ 1.500,00 em 10/11/2026';
+    expect(mascararDadosSensiveis(texto)).toBe(texto);
+  });
+});
+
+describe("QA C4 — escrita que falhou não é ação", () => {
+  const efeitos = (mapa: Record<string, "produziu_efeito" | "falhou" | "incerto">) => ({
+    desfechoDe: (n: string) => mapa[n] ?? ("nao_tentada" as const),
+  });
+
+  it("a única escrita falhou: so_leu / escrita_falhou", () => {
+    expect(classificarDesfecho(["crm_get_contact", "crm_update_lead"], 0, efeitos({ crm_update_lead: "falhou" }))).toEqual({
+      tipo: "so_leu",
+      porque: "escrita_falhou",
+      ferramentas: 2,
+    });
+  });
+
+  it("uma falhou e outra produziu efeito: agiu, contando só a que rodou", () => {
+    expect(
+      classificarDesfecho(["crm_update_lead", "crm_move_lead_stage"], 0, efeitos({ crm_update_lead: "falhou", crm_move_lead_stage: "produziu_efeito" })),
+    ).toEqual({ tipo: "agiu", ferramentas: 2, escritas: 1, escritasFalhadas: 1 });
+  });
+
+  it("efeito incerto conta como ação (não esconde o que pode ter sido gravado)", () => {
+    expect(classificarDesfecho(["crm_update_lead"], 0, efeitos({ crm_update_lead: "incerto" }))).toMatchObject({ tipo: "agiu", escritas: 1 });
+  });
+
+  it("o event_log grava quantas escritas falharam", async () => {
+    const inserts: unknown[][] = [];
+    const pool = { query: vi.fn(async (_sql: string, params: unknown[]) => { inserts.push(params); return { rows: [] }; }) };
+    await registrarDesfecho(
+      pool as never,
+      {
+        tenantId: "org-1", leadId: "ct-1", jobId: "job-1", originJobId: null, conversationId: "cv-1", agentId: "ag-1",
+        desfecho: { tipo: "so_leu", porque: "escrita_falhou", ferramentas: 1 },
+        promessasDeclaradas: 0, dono: null, ferramentasChamadas: ["crm_update_lead"], houveCheckpoint: false,
+        escritasFalhadas: 1,
+      },
+      { info: vi.fn(), warn: vi.fn() },
+    );
+    expect(JSON.parse(inserts[0]![2] as string)).toMatchObject({ desfecho: "so_leu", porque: "escrita_falhou", escritas_falhadas: 1 });
   });
 });

@@ -48,6 +48,7 @@ import { resolveActiveLeadForContact, type LeadCandidate } from '@/lib/leads/act
 import { fatosDaOrganizacao } from './fatos-da-organizacao';
 import { falaDoMotor } from './idioma-do-turno';
 import { applySaveLeadNote } from './lead-notes';
+import { criarEfeitoDasEscrituras, type LeituraDoEfeito } from '@/lib/ai/runtime/efeito-das-escritas';
 import { renderAgora } from '@/lib/tempo/agora';
 import { insertInboxItem } from '../db/repository';
 import { buildMcpTurnTools } from '../edge/crm/mcp-tools';
@@ -310,7 +311,10 @@ export async function carregarContextoDoOperador(
       type: string | null;
       sent_at: string | null;
     }>(
-      `select direction, sent_via, body, type, sent_at
+      // QA F1: áudio e imagem chegam com `body` vazio e o texto em
+      // `media_derived_text` (transcrição/descrição). Sem isto o Operador lia
+      // "[audio]" justo onde o cliente decide a etapa.
+      `select direction, sent_via, coalesce(nullif(btrim(body), ''), media_derived_text) as body, type, sent_at
          from messages
         where organization_id = $1 and conversation_id = $2
           and direction in ('inbound', 'outbound')
@@ -406,20 +410,36 @@ function briefingSemDeclaracao(
  */
 export function classificarDesfecho(
   ferramentas: readonly string[],
-  /** Movimentos que a trava do negócio encerrado recusou: chamados, não feitos. */
+  /** Chamadas que a trava do negócio encerrado recusou: chamadas, não feitas. */
   movimentosRecusados = 0,
+  /**
+   * QA C4: o coletor de efeito da ponte (`criarEfeitoDasEscrituras`) — a MESMA
+   * fonte que o turno do Conversador usa. Escrita que FALHOU não é ação. Sem
+   * coletor, toda escrita chamada conta (comportamento anterior).
+   */
+  efeitos?: { desfechoDe(ferramenta: string): LeituraDoEfeito },
 ): DesfechoDoOperador {
   if (ferramentas.length === 0) return { tipo: 'nada_a_fazer', porque: 'modelo_nao_chamou_ferramenta' };
-  const escritas =
-    ferramentas.filter((n) => catalogEntry(n)?.category !== 'read').length - movimentosRecusados;
-  if (escritas <= 0) {
+  const chamadasDeEscrita = ferramentas.filter((n) => catalogEntry(n)?.category !== 'read');
+  // O coletor guarda por NOME (monotônico: se uma chamada produziu efeito, a
+  // ferramenta produziu). Todas as chamadas de uma ferramenta que só falhou
+  // são falhas.
+  const escritasFalhadas = chamadasDeEscrita.filter((n) => efeitos?.desfechoDe(n) === 'falhou').length;
+  const escritas = Math.max(0, chamadasDeEscrita.length - escritasFalhadas - movimentosRecusados);
+  if (escritas === 0) {
     return {
       tipo: 'so_leu',
-      porque: movimentosRecusados > 0 ? 'escrita_recusada' : 'so_leitura',
+      porque:
+        movimentosRecusados > 0 ? 'escrita_recusada' : escritasFalhadas > 0 ? 'escrita_falhou' : 'so_leitura',
       ferramentas: ferramentas.length,
     };
   }
-  return { tipo: 'agiu', ferramentas: ferramentas.length, escritas };
+  return {
+    tipo: 'agiu',
+    ferramentas: ferramentas.length,
+    escritas,
+    ...(escritasFalhadas > 0 ? { escritasFalhadas } : {}),
+  };
 }
 
 // ─── C5 — a trava: o Operador não move negócio encerrado ────────────────────
@@ -525,6 +545,26 @@ export function acrescentarAoRegistro(anterior: string | null, data: string, tex
 }
 
 /**
+ * QA R3 — o roteiro proíbe copiar CPF e telefone, mas texto é pedido. Antes de
+ * gravar, o código mascara:
+ * - CPF formatado (###.###.###-##) → [CPF];
+ * - 11 dígitos seguidos (CPF ou celular com DDD) → [CPF/telefone];
+ * - telefone: 8 a 13 dígitos com espaço, hífen, parênteses ou +55 → [telefone].
+ * Ponto não é separador de telefone, para valor ("R$ 1.500,00") e data ficarem.
+ * Número colado a letra ou hífen (como um UUID) não é tocado.
+ * Não cobre RG, CNH, senha nem saúde: esses ficam a cargo do roteiro.
+ */
+export function mascararDadosSensiveis(texto: string): string {
+  return texto
+    .replace(/(?<![\w.-])\d{3}\.\d{3}\.\d{3}-\d{2}(?![\w-])/g, '[CPF]')
+    .replace(/(?<![\w.-])\d{11}(?![\w.-])/g, '[CPF/telefone]')
+    .replace(/(?<![\w.(-])\+?\(?\d[\d ()-]{6,}\d(?![\w.-])/g, (trecho) => {
+      const digitos = trecho.replace(/\D/g, '').length;
+      return digitos >= 8 && digitos <= 13 && /[ ()+-]/.test(trecho) ? '[telefone]' : trecho;
+    });
+}
+
+/**
  * Guarda o registro do turno (fatos novos + motivo) numa nota do contato
  * (`lead_notes`): aparece no painel do Inbox e no índice de memória do
  * Conversador. É UMA nota só, mantida aqui — a nova versão carrega as entradas
@@ -555,7 +595,7 @@ export async function guardarRegistroDoOperador(
       cfg,
       {
         headline: `${HEADLINE_DO_REGISTRO} · ${entrada.data} · ${entrada.decisao}`,
-        body: acrescentarAoRegistro(antiga?.body ?? null, entrada.data, entrada.texto),
+        body: acrescentarAoRegistro(antiga?.body ?? null, entrada.data, mascararDadosSensiveis(entrada.texto)),
         ...(antiga !== undefined ? { supersedes: [antiga.id] } : {}),
       },
     );
@@ -610,8 +650,8 @@ export async function cardDoFunil(
 export type DesfechoDoOperador =
   | { tipo: 'nada_a_fazer'; porque: 'declaracao_vazia' | 'modelo_nao_chamou_ferramenta' }
   | { tipo: 'pulado'; porque: 'papel_desligado' | 'sem_agente' | 'handoff_humano' }
-  | { tipo: 'so_leu'; porque: 'so_leitura' | 'escrita_recusada'; ferramentas: number }
-  | { tipo: 'agiu'; ferramentas: number; escritas?: number };
+  | { tipo: 'so_leu'; porque: 'so_leitura' | 'escrita_recusada' | 'escrita_falhou'; ferramentas: number }
+  | { tipo: 'agiu'; ferramentas: number; escritas?: number; escritasFalhadas?: number };
 
 /**
  * Os NOMES das ferramentas que o turno chamou. Só os nomes: argumento carrega o
@@ -917,6 +957,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     // registra a promessa em aberto. Chamar o modelo para descobrir que ele não
     // tem mão nenhuma seria gastar a chave do self-hoster para nada.
     let mcp: Awaited<ReturnType<typeof buildMcpTurnTools>> = null;
+    const efeitosDoTurno = criarEfeitoDasEscrituras();
     const mao = maoDoOperador(agentConfig);
     if (mao.toolIds.length > 0) {
       try {
@@ -937,7 +978,9 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
           log,
           // No assistido, remota só entra se MONTOU como leitura: a marca no id
           // sozinha não basta para dizer que nada sai.
-          { readOnly: false, remotasSoLeitura: mao.operationMode === 'assisted' },
+          // QA C4: o mesmo coletor de efeito do turno do Conversador — é a ponte
+          // que sabe se a escrita rodou ou falhou.
+          { readOnly: false, remotasSoLeitura: mao.operationMode === 'assisted', efeitos: efeitosDoTurno },
         );
       } catch (err) {
         // Mesma doutrina do turno do Conversador: capacidade que não montou não
@@ -1038,7 +1081,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     }
 
     const ferramentasChamadas = nomesDasFerramentasChamadas(saida);
-    const desfecho = classificarDesfecho(ferramentasChamadas, movimentosRecusados.length);
+    const desfecho = classificarDesfecho(ferramentasChamadas, movimentosRecusados.length, efeitosDoTurno);
     // F2: no turno sem declaração, a resposta final É o registro (passo 7 do roteiro).
     const registro =
       contexto !== undefined && saida !== null
@@ -1077,6 +1120,12 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         leadAtivo: leadCardId,
         cardsDoContato: contexto?.cards.length ?? null,
         movimentosRecusados: movimentosRecusados.length,
+        escritasFalhadas:
+          desfecho.tipo === 'agiu'
+            ? (desfecho.escritasFalhadas ?? 0)
+            : desfecho.tipo === 'so_leu' && desfecho.porque === 'escrita_falhou'
+              ? ferramentasChamadas.filter((n) => efeitosDoTurno.desfechoDe(n) === 'falhou').length
+              : 0,
         registro: registro === null ? null : registro.guardado ? registro.noteId : registro.porque,
       },
       log,
@@ -1217,6 +1266,8 @@ export async function registrarDesfecho(
     cardsDoContato?: number | null;
     /** C5: quantos movimentos a trava do negócio encerrado recusou. */
     movimentosRecusados?: number;
+    /** QA C4: escritas que a ponte registrou como falhas. */
+    escritasFalhadas?: number;
     /** F2: id da nota do registro, ou o porquê de não ter sido guardado. */
     registro?: string | null;
   },
@@ -1263,6 +1314,7 @@ export async function registrarDesfecho(
           lead_ativo: entrada.leadAtivo ?? null,
           cards_do_contato: entrada.cardsDoContato ?? null,
           movimentos_recusados: entrada.movimentosRecusados ?? 0,
+          escritas_falhadas: entrada.escritasFalhadas ?? 0,
           registro_do_operador: entrada.registro ?? null,
         }),
       ],
