@@ -17,13 +17,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  ROTEIRO_A_V2,
-  ROTEIRO_B_V2,
   ROTEIRO_SEM_DECLARACAO,
+  acrescentarAoRegistro,
   carregarContextoDoOperador,
   classificarDesfecho,
   registrarDesfecho,
   renderBriefingDoOperador,
+  travarMovimentoEmEncerrado,
   type ContextoDoOperador,
 } from "@/lib/agent-engine/agent/operator-turn";
 import type { DeclaracaoDoTurno } from "@/lib/agent-engine/agent/declaracao";
@@ -139,17 +139,16 @@ describe("C1/C3 — briefing do turno sem declaração", () => {
     expect(texto).toContain(ROTEIRO_SEM_DECLARACAO.trim());
   });
 
-  it("o padrão é o roteiro B-v2 (encerrado só sinaliza); o A-v2 fica trocável, ambos como vieram do Prompts", () => {
-    expect(ROTEIRO_SEM_DECLARACAO).toBe(ROTEIRO_B_V2);
-    expect(ROTEIRO_B_V2).toHaveLength(1610);
-    expect(ROTEIRO_A_V2).toHaveLength(1862);
-    expect(ROTEIRO_B_V2).toContain("nunca mova nem reabra");
-    expect(ROTEIRO_A_V2).toContain("reabra e mova só se");
+  it("o roteiro é o B-v2, como veio do Prompts (decisão do Felipe no C5: encerrado só sinaliza)", () => {
+    expect(ROTEIRO_SEM_DECLARACAO).toHaveLength(1610);
+    expect(ROTEIRO_SEM_DECLARACAO).toContain("nunca mova nem reabra");
+    expect(ROTEIRO_SEM_DECLARACAO).not.toContain("reabra e mova só se");
   });
 
   it("os identificadores vêm ANTES do roteiro (ele diz 'o conversation_id acima') e o registro não vai para a descrição", () => {
     const texto = renderBriefingDoOperador(null, [], "", IDS, { mensagens: [], cards: [], leadAtivo: null, semAtivoPorque: "no_open_lead" });
     expect(texto.indexOf("Identificadores deste atendimento")).toBeLessThan(texto.indexOf(ROTEIRO_SEM_DECLARACAO));
+    expect(texto).toContain("O sistema guarda esse texto como nota do contato");
     expect(texto).toContain("Não grave esse registro na descrição do card");
   });
 
@@ -255,5 +254,85 @@ describe("C4 — desfecho honesto", () => {
     );
     const payload = JSON.parse(inserts[0]![2] as string);
     expect(payload).toMatchObject({ desfecho: "so_leu", porque: "so_leitura", lead_ativo: null, cards_do_contato: 4 });
+  });
+});
+
+describe("C5 — a trava no código: o Operador não move negócio encerrado", () => {
+  const LEAD = "11111111-1111-4111-8111-111111111111";
+  function cenario(status: string | Error) {
+    const mover = vi.fn(async () => ({ ok: true }));
+    const outra = vi.fn(async () => ({ ok: true }));
+    const pool = {
+      query: vi.fn(async (_sql: string, _params: unknown[]) => {
+        if (status instanceof Error) throw status;
+        return { rows: [{ status }] };
+      }),
+    };
+    const recusas: string[] = [];
+    const tools = travarMovimentoEmEncerrado(
+      { crm_move_lead_stage: { execute: mover }, crm_update_lead: { execute: outra } } as never,
+      pool as never,
+      "org-1",
+      recusas,
+    ) as unknown as Record<string, { execute: (i: unknown, o: unknown) => Promise<unknown> }>;
+    return { mover, outra, pool, recusas, tools };
+  }
+
+  it.each(["won", "lost"])("negócio %s: a ferramenta NÃO roda e o modelo recebe o porquê", async (status) => {
+    const c = cenario(status);
+    const r = await c.tools.crm_move_lead_stage!.execute({ lead_id: LEAD, to_stage_id: "x" }, {});
+    expect(c.mover).not.toHaveBeenCalled();
+    expect(JSON.stringify(r)).toContain("negocio_encerrado");
+    expect(c.recusas).toEqual([LEAD]);
+    expect(c.pool.query.mock.calls[0]![1]).toEqual(["org-1", LEAD]);
+  });
+
+  it("negócio aberto: a ferramenta roda como sempre", async () => {
+    const c = cenario("open");
+    await c.tools.crm_move_lead_stage!.execute({ lead_id: LEAD, to_stage_id: "x" }, {});
+    expect(c.mover).toHaveBeenCalledTimes(1);
+    expect(c.recusas).toEqual([]);
+  });
+
+  it("status ilegível: recusa (a trava falha fechada)", async () => {
+    const c = cenario(new Error("connection terminated"));
+    const r = await c.tools.crm_move_lead_stage!.execute({ lead_id: LEAD, to_stage_id: "x" }, {});
+    expect(c.mover).not.toHaveBeenCalled();
+    expect(JSON.stringify(r)).toContain("status_nao_conferido");
+  });
+
+  it("as outras ferramentas não são tocadas", async () => {
+    const c = cenario("lost");
+    await c.tools.crm_update_lead!.execute({ lead_id: LEAD }, {});
+    expect(c.outra).toHaveBeenCalledTimes(1);
+    expect(c.pool.query).not.toHaveBeenCalled();
+  });
+
+  it("movimento recusado não conta como ação", () => {
+    expect(classificarDesfecho(["crm_get_contact", "crm_move_lead_stage"], 1)).toEqual({
+      tipo: "so_leu",
+      porque: "escrita_recusada",
+      ferramentas: 2,
+    });
+    expect(classificarDesfecho(["crm_move_lead_stage", "crm_update_lead"], 1)).toEqual({ tipo: "agiu", ferramentas: 2, escritas: 1 });
+  });
+});
+
+describe("F2 — o registro do Operador acumula, não substitui", () => {
+  it("a entrada nova entra no fim, com data, e a anterior fica intacta", () => {
+    const um = acrescentarAoRegistro(null, "2026-11-12", "cliente sem RG");
+    expect(um).toBe("[2026-11-12] cliente sem RG");
+    expect(acrescentarAoRegistro(um, "2026-11-13", "enviou a certidão")).toBe(
+      "[2026-11-12] cliente sem RG\n[2026-11-13] enviou a certidão",
+    );
+  });
+
+  it("no teto do corpo, sai a entrada MAIS ANTIGA, nunca a nova", () => {
+    let corpo: string | null = null;
+    for (let i = 0; i < 10; i++) corpo = acrescentarAoRegistro(corpo, `2026-11-0${i}`, "x".repeat(900));
+    expect(corpo!.length).toBeLessThanOrEqual(4000);
+    expect(corpo).toContain("[2026-11-09]");
+    expect(corpo).not.toContain("[2026-11-00]");
+    expect(corpo!.startsWith("[")).toBe(true);
   });
 });

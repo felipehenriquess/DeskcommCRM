@@ -47,6 +47,7 @@ import { isLeadInHandoff } from './human-handoff';
 import { resolveActiveLeadForContact, type LeadCandidate } from '@/lib/leads/active-lead';
 import { fatosDaOrganizacao } from './fatos-da-organizacao';
 import { falaDoMotor } from './idioma-do-turno';
+import { applySaveLeadNote } from './lead-notes';
 import { renderAgora } from '@/lib/tempo/agora';
 import { insertInboxItem } from '../db/repository';
 import { buildMcpTurnTools } from '../edge/crm/mcp-tools';
@@ -193,11 +194,13 @@ export function renderBriefingDoOperador(
 // leu e parou. Aqui o turno passa a levar o que ele precisaria buscar sozinho.
 
 /**
- * Roteiro v2, variante B (Prompts · Kanbro, 13/11/2026; revisado pelo QA):
- * negócio encerrado NUNCA é movido nem reaberto, só sinalizado. Texto colado
- * como veio — não editar aqui; a redação é do time de prompts.
+ * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. É o roteiro B-v2
+ * (Prompts · Kanbro, 13/11/2026; revisado pelo QA), colado como veio: não editar
+ * a redação aqui. Decisão de produto (C5): negócio encerrado só é SINALIZADO,
+ * nunca movido nem reaberto — e isso não depende só deste texto: ver
+ * `travarMovimentoEmEncerrado`.
  */
-export const ROTEIRO_B_V2 = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
+export const ROTEIRO_SEM_DECLARACAO = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
 
 1. Leia a conversa (crm_get_conversation_history com o conversation_id acima). Considere as mensagens do cliente e as da equipe.
 2. Liste todos os cards deste contato (crm_list_leads com o contact_id acima). O contato pode ter mais de um card. Veja a etapa de cada um e o que cada etapa significa (crm_list_stages traz a descrição de cada etapa do funil).
@@ -208,31 +211,13 @@ export const ROTEIRO_B_V2 = `Neste turno ninguém do atendimento automático fal
 7. Registre, em poucas linhas: os fatos novos do caso que a conversa trouxe (o que o cliente disse, enviou ou não tem) e o motivo da sua decisão (o que moveu e por quê, com a frase que sustenta, ou por que não moveu). Nunca copie para o registro CPF, número de documento, senha, dado de saúde ou telefone.
 Não fale com o cliente.`;
 
-/** Roteiro v2, variante A: pode reabrir negócio encerrado com retomada clara. */
-export const ROTEIRO_A_V2 = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
-
-1. Leia a conversa (crm_get_conversation_history com o conversation_id acima). Considere as mensagens do cliente e as da equipe.
-2. Liste todos os cards deste contato (crm_list_leads com o contact_id acima). O contato pode ter mais de um card. Veja a etapa de cada um e o que cada etapa significa (crm_list_stages traz a descrição de cada etapa do funil).
-3. Para cada card, compare a etapa atual com o que a conversa sustenta hoje.
-4. Mova um card (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
-5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual card ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
-6. Card encerrado (ganho ou perdido): reabra e mova só se a conversa mostrar retomada clara do mesmo assunto pelo cliente, por exemplo pedindo para seguir, enviando o que faltava ou aceitando a proposta. Retomada de assunto novo não reabre o card antigo. Na dúvida, não reabra. Se o contato tiver mais de 1 card encerrado do mesmo assunto, não reabra nenhum; registre para a equipe conferir. Card encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
-7. Registre, em poucas linhas: os fatos novos do caso que a conversa trouxe (o que o cliente disse, enviou ou não tem) e o motivo da sua decisão (o que moveu e por quê, com a frase que sustenta, ou por que não moveu). Nunca copie para o registro CPF, número de documento, senha, dado de saúde ou telefone.
-Não fale com o cliente.`;
-
 /**
- * O ROTEIRO do turno sem declaração — PONTO ÚNICO. Trocar de variante é trocar
- * esta linha (decisão de produto C5: B só sinaliza; A reabre).
- */
-export const ROTEIRO_SEM_DECLARACAO: string = ROTEIRO_B_V2;
-
-/**
- * CONTORNO até existir onde guardar o registro do passo 7 sem apagar o anterior
- * (F2 do OPS-95): `crm_update_lead description` SUBSTITUI o texto, então o
- * registro sai como texto final do turno, não como escrita na descrição.
+ * Onde vai o registro do passo 7. `crm_update_lead description` SUBSTITUI o
+ * texto; o registro é a resposta final do turno, que o código guarda
+ * (`guardarRegistroDoOperador`).
  */
 const ONDE_REGISTRAR =
-  'O registro do passo 7 é a sua resposta final em texto. Não grave esse registro na descrição do card (crm_update_lead description substitui o que já estava escrito).';
+  'O registro do passo 7 é a sua resposta final em texto. O sistema guarda esse texto como nota do contato, sem apagar as anteriores. Não grave esse registro na descrição do card (crm_update_lead description substitui o que já estava escrito).';
 
 /** Um negócio do contato, como o briefing o mostra. */
 export interface CardDoContato {
@@ -418,11 +403,145 @@ function briefingSemDeclaracao(
  * categoria vem do catálogo; fora dele conta como escrita, para não esconder
  * ação); só leitura = `so_leu`; nada = `nada_a_fazer`.
  */
-export function classificarDesfecho(ferramentas: readonly string[]): DesfechoDoOperador {
+export function classificarDesfecho(
+  ferramentas: readonly string[],
+  /** Movimentos que a trava do negócio encerrado recusou: chamados, não feitos. */
+  movimentosRecusados = 0,
+): DesfechoDoOperador {
   if (ferramentas.length === 0) return { tipo: 'nada_a_fazer', porque: 'modelo_nao_chamou_ferramenta' };
-  const escritas = ferramentas.filter((n) => catalogEntry(n)?.category !== 'read').length;
-  if (escritas === 0) return { tipo: 'so_leu', porque: 'so_leitura', ferramentas: ferramentas.length };
+  const escritas =
+    ferramentas.filter((n) => catalogEntry(n)?.category !== 'read').length - movimentosRecusados;
+  if (escritas <= 0) {
+    return {
+      tipo: 'so_leu',
+      porque: movimentosRecusados > 0 ? 'escrita_recusada' : 'so_leitura',
+      ferramentas: ferramentas.length,
+    };
+  }
   return { tipo: 'agiu', ferramentas: ferramentas.length, escritas };
+}
+
+// ─── C5 — a trava: o Operador não move negócio encerrado ────────────────────
+
+type FerramentaComExecute = { execute?: (input: unknown, opcoes: unknown) => unknown };
+
+/**
+ * Decisão de produto (Felipe, 13/11/2026): o Operador NUNCA move nem reabre
+ * negócio ganho ou perdido; só sinaliza. O roteiro diz isso, mas texto é
+ * pedido — aqui é regra: `crm_move_lead_stage` em negócio encerrado não chega
+ * a rodar, e o modelo recebe o porquê. Vale para todo turno do Operador.
+ *
+ * Falha FECHADA: status que não deu para ler também recusa. Cada recusa entra
+ * em `recusas` (o `lead_id`), para o desfecho não contar como ação.
+ */
+export function travarMovimentoEmEncerrado<T extends Record<string, unknown>>(
+  tools: T,
+  pool: Pick<pg.Pool, 'query'>,
+  tenantId: string,
+  recusas: string[],
+): T {
+  const mover = tools.crm_move_lead_stage as FerramentaComExecute | undefined;
+  if (mover?.execute === undefined) return tools;
+  const original = mover.execute.bind(mover);
+  const recusar = (leadId: string, code: string, message: string) => {
+    recusas.push(leadId);
+    return { isError: true, error: { code, message } };
+  };
+  return {
+    ...tools,
+    crm_move_lead_stage: {
+      ...mover,
+      execute: async (input: unknown, opcoes: unknown) => {
+        const leadId = String((input as { lead_id?: unknown } | null)?.lead_id ?? '');
+        let status: string | undefined;
+        try {
+          const { rows } = await pool.query<{ status: string }>(
+            'select status from crm_leads where organization_id = $1 and id = $2',
+            [tenantId, leadId],
+          );
+          status = rows[0]?.status;
+        } catch {
+          return recusar(
+            leadId,
+            'status_nao_conferido',
+            'Não foi possível conferir se este negócio está aberto. Não mova; registre o que viu para a equipe.',
+          );
+        }
+        if (status === 'won' || status === 'lost') {
+          return recusar(
+            leadId,
+            'negocio_encerrado',
+            'Este negócio está encerrado (ganho ou perdido). O Operador não move nem reabre negócio encerrado: registre na sua resposta final o que a conversa mostrou, para a equipe decidir.',
+          );
+        }
+        return original(input, opcoes);
+      },
+    },
+  };
+}
+
+// ─── F2 — o registro do Operador acumula ────────────────────────────────────
+
+const HEADLINE_DO_REGISTRO = 'Registro do Operador';
+/** Teto do corpo de uma nota (`saveLeadNoteInputSchema`) e de uma entrada. */
+const MAX_CORPO_DO_REGISTRO = 4000;
+const MAX_ENTRADA_DO_REGISTRO = 1200;
+
+/**
+ * A entrada nova vai para o FIM, com data; as anteriores ficam. No teto do
+ * corpo, quem sai é a entrada mais antiga — nunca a nova.
+ */
+export function acrescentarAoRegistro(anterior: string | null, data: string, texto: string): string {
+  const entradas = anterior === null || anterior.trim() === '' ? [] : anterior.split(/\n(?=\[\d{4}-\d{2}-\d{2}\] )/);
+  entradas.push(`[${data}] ${texto.trim().slice(0, MAX_ENTRADA_DO_REGISTRO)}`);
+  while (entradas.length > 1 && entradas.join('\n').length > MAX_CORPO_DO_REGISTRO) entradas.shift();
+  return entradas.join('\n');
+}
+
+/**
+ * Guarda o registro do turno (fatos novos + motivo) numa nota do contato
+ * (`lead_notes`): aparece no painel do Inbox e no índice de memória do
+ * Conversador. É UMA nota só, mantida aqui — a nova versão carrega as entradas
+ * anteriores e troca a antiga na mesma transação (`supersedes`), para o
+ * registro não comer o orçamento do índice, que o Conversador também usa.
+ *
+ * Best-effort: falha ou índice cheio não derruba o turno; o porquê volta para
+ * o desfecho.
+ */
+export async function guardarRegistroDoOperador(
+  pool: Pick<pg.Pool, 'query'>,
+  entrada: { tenantId: string; contactId: string; texto: string; data: string },
+  cfg: { budgetTokens: number },
+  log: Pick<Logger, 'warn'>,
+): Promise<{ guardado: true; noteId: string } | { guardado: false; porque: string }> {
+  if (entrada.texto.trim() === '') return { guardado: false, porque: 'sem_texto' };
+  try {
+    const { rows } = await pool.query<{ id: string; body: string }>(
+      `select id, body from lead_notes
+        where organization_id = $1 and contact_id = $2 and left(headline, ${HEADLINE_DO_REGISTRO.length}) = $3
+        order by created_at desc limit 1`,
+      [entrada.tenantId, entrada.contactId, HEADLINE_DO_REGISTRO],
+    );
+    const antiga = rows[0];
+    const r = await applySaveLeadNote(
+      pool as never,
+      { tenantId: entrada.tenantId, leadId: entrada.contactId },
+      cfg,
+      {
+        headline: `${HEADLINE_DO_REGISTRO} (atualizado em ${entrada.data})`,
+        body: acrescentarAoRegistro(antiga?.body ?? null, entrada.data, entrada.texto),
+        ...(antiga !== undefined ? { supersedes: [antiga.id] } : {}),
+      },
+    );
+    if (r.ok) return { guardado: true, noteId: r.noteId };
+    log.warn('registro do operador não guardado', { porque: r.error.code });
+    return { guardado: false, porque: r.error.code };
+  } catch (err) {
+    log.warn('registro do operador não guardado', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+    });
+    return { guardado: false, porque: 'falha_de_escrita' };
+  }
 }
 
 /**
@@ -465,7 +584,7 @@ export async function cardDoFunil(
 export type DesfechoDoOperador =
   | { tipo: 'nada_a_fazer'; porque: 'declaracao_vazia' | 'modelo_nao_chamou_ferramenta' }
   | { tipo: 'pulado'; porque: 'papel_desligado' | 'sem_agente' | 'handoff_humano' }
-  | { tipo: 'so_leu'; porque: 'so_leitura'; ferramentas: number }
+  | { tipo: 'so_leu'; porque: 'so_leitura' | 'escrita_recusada'; ferramentas: number }
   | { tipo: 'agiu'; ferramentas: number; escritas?: number };
 
 /**
@@ -839,6 +958,8 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     // briefing do papel saem na língua do atendimento, sem consulta nova.
     const { fuso: fusoDoOperador, idioma: idiomaDoOperador } = await fatosDaOrganizacao(pool, tenantId, log);
 
+    const agora = deps.clock?.() ?? new Date();
+    const movimentosRecusados: string[] = [];
     let saida: Awaited<ReturnType<typeof runModelCall>> | null = null;
     try {
       if (mcp !== null) {
@@ -860,13 +981,13 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
                 content: renderBriefingDoOperador(
                   declaracao,
                   promessas,
-                  renderAgora(deps.clock?.() ?? new Date(), fusoDoOperador),
+                  renderAgora(agora, fusoDoOperador),
                   { leadId: leadCardId, contactId: leadId, conversationId: payload.conversation_id },
                   contexto,
                 ),
               },
             ],
-            tools: mcp.tools,
+            tools: travarMovimentoEmEncerrado(mcp.tools, pool, tenantId, movimentosRecusados),
             maxSteps: agentConfig.maxSteps,
             // O modelo E o provider/credencial, sempre juntos — a regra do PR
             // #151 (`aux-model-args.ts`). Este era o último call site que
@@ -891,6 +1012,21 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     }
 
     const ferramentasChamadas = nomesDasFerramentasChamadas(saida);
+    // F2: no turno sem declaração, a resposta final É o registro (passo 7 do roteiro).
+    const registro =
+      contexto !== undefined && saida !== null
+        ? await guardarRegistroDoOperador(
+            pool,
+            {
+              tenantId,
+              contactId: leadId,
+              texto: String(saida.result.text ?? ''),
+              data: new Intl.DateTimeFormat('en-CA', { timeZone: fusoDoOperador }).format(agora),
+            },
+            { budgetTokens: deps.knobs?.notesIndexMaxTokens ?? 500 },
+            log,
+          )
+        : null;
     await registrarDesfecho(
       pool,
       {
@@ -900,7 +1036,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         originJobId: originJobId,
         conversationId: payload.conversation_id,
         agentId: payload.agent_id,
-        desfecho: classificarDesfecho(ferramentasChamadas),
+        desfecho: classificarDesfecho(ferramentasChamadas, movimentosRecusados.length),
         promessasDeclaradas: promessas.length,
         dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
           ferramentasChamadas,
@@ -912,6 +1048,8 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         houveCheckpoint,
         leadAtivo: leadCardId,
         cardsDoContato: contexto?.cards.length ?? null,
+        movimentosRecusados: movimentosRecusados.length,
+        registro: registro === null ? null : registro.guardado ? registro.noteId : registro.porque,
       },
       log,
     );
@@ -1049,6 +1187,10 @@ export async function registrarDesfecho(
     leadAtivo?: string | null;
     /** OPS-95: quantos negócios o contato tem (só no turno sem declaração). */
     cardsDoContato?: number | null;
+    /** C5: quantos movimentos a trava do negócio encerrado recusou. */
+    movimentosRecusados?: number;
+    /** F2: id da nota do registro, ou o porquê de não ter sido guardado. */
+    registro?: string | null;
   },
   log: {
     info: (msg: string, fields?: Record<string, unknown>) => void;
@@ -1092,6 +1234,8 @@ export async function registrarDesfecho(
           origin_job_id: entrada.originJobId,
           lead_ativo: entrada.leadAtivo ?? null,
           cards_do_contato: entrada.cardsDoContato ?? null,
+          movimentos_recusados: entrada.movimentosRecusados ?? 0,
+          registro_do_operador: entrada.registro ?? null,
         }),
       ],
     );
