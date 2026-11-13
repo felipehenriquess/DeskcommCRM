@@ -53,6 +53,7 @@ import { buildMcpTurnTools } from '../edge/crm/mcp-tools';
 import { runModelCall } from '../edge/llm/run-model-call';
 import { avisarCapacidadesAusentes } from './inbound-turn';
 import { maoDoOperador } from './entrega-de-capacidade';
+import { catalogEntry } from '@/lib/mcp/tools/catalog';
 import { criaRetornoDbPg } from '../../followup/retorno-pg';
 import { emitAgentActivityForContact } from '../../leads/agent-activity';
 import { copyDaPromessaSemDono } from '../../ai/agent-inbox-copy';
@@ -132,7 +133,13 @@ export function renderBriefingDoOperador(
   promessas: ReturnType<typeof promessasEmAberto>,
   agoraBlock = '',
   ids?: { leadId: string | null; contactId: string; conversationId: string },
+  contexto?: ContextoDoOperador,
 ): string {
+  // OPS-95 — sem declaração (fala humana, handoff, assistido), o turno leva a
+  // conversa e os negócios do contato. Com declaração, nada muda.
+  if (declaracao === null && contexto !== undefined) {
+    return briefingSemDeclaracao(agoraBlock, ids, contexto);
+  }
   // Identificadores REAIS do atendimento. Sem eles o modelo inventava UUIDs
   // zerados (`00000000-…`) em `crm_get_lead`/`crm_get_conversation_history` a
   // cada turno — chamadas inúteis que falhavam ("Lead não encontrado") e
@@ -176,6 +183,220 @@ export function renderBriefingDoOperador(
   return comAgora(linhas);
 }
 
+
+// ═══ OPS-95 — O TURNO SEM DECLARAÇÃO ════════════════════════════════════════
+//
+// Fala humana, handoff e assistido não têm turno do Conversador antes do
+// Operador: não há declaração. O briefing antigo dizia "fechamento incompleto…
+// na dúvida, não faça nada", entregava três ids e, com o contato sem negócio
+// aberto, proibia as ferramentas de lead. Medido (José, 13/11/2026): o Operador
+// leu e parou. Aqui o turno passa a levar o que ele precisaria buscar sozinho.
+
+/**
+ * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. A redação final
+ * (variante "reabre" ou "só sinaliza" para negócio encerrado) é decisão de
+ * produto e entra AQUI, sem tocar no resto do briefing.
+ */
+export const ROTEIRO_SEM_DECLARACAO = [
+  'O que fazer:',
+  '1. Compare o que a conversa mostra com a etapa do negócio ATIVO. O critério de cada etapa está ao lado dela.',
+  '2. Mova o negócio de etapa só se a conversa sustentar claramente a etapa nova.',
+  '3. Atualize campos e marcadores só com o que foi dito na conversa.',
+  '4. Negócio ENCERRADO (ganho ou perdido) não se altera aqui.',
+  '5. Se nada mudou, termine sem chamar ferramenta de escrita.',
+].join('\n');
+
+/** Um negócio do contato, como o briefing o mostra. */
+export interface CardDoContato {
+  id: string;
+  titulo: string | null;
+  funil: string | null;
+  etapa: string | null;
+  /** `crm_stages.description` — o critério da etapa, gravado por organização. */
+  etapaDescricao: string | null;
+  status: string;
+  ultimaAtividade: string | null;
+  /** O negócio que a regra do motor (`resolveActiveLeadForContact`) escolhe. */
+  ativo: boolean;
+}
+
+export interface MensagemDoContexto {
+  quem: 'cliente' | 'equipe' | 'ia' | 'automacao';
+  texto: string;
+  em: string | null;
+}
+
+export interface ContextoDoOperador {
+  mensagens: MensagemDoContexto[];
+  cards: CardDoContato[];
+  leadAtivo: string | null;
+  /** Por que não há negócio ativo; `null` quando há. */
+  semAtivoPorque: 'no_open_lead' | 'ambiguous_open_leads' | null;
+}
+
+const CONTEXTO_VAZIO: ContextoDoOperador = {
+  mensagens: [],
+  cards: [],
+  leadAtivo: null,
+  semAtivoPorque: 'no_open_lead',
+};
+
+/** Teto de negócios listados e de caracteres por mensagem — o briefing não incha. */
+const MAX_CARDS_NO_BRIEFING = 20;
+const MAX_CHARS_POR_MENSAGEM = 500;
+
+const STATUS_LEGIVEL: Record<string, string> = { open: 'aberto', won: 'ganho', lost: 'perdido' };
+
+function quemFalou(direction: string, sentVia: string | null): MensagemDoContexto['quem'] {
+  if (direction === 'inbound') return 'cliente';
+  if (sentVia === 'ai') return 'ia';
+  if (sentVia === 'automation' || sentVia === 'system') return 'automacao';
+  return 'equipe';
+}
+
+/**
+ * C1 — as últimas mensagens da conversa e TODOS os negócios do contato, com
+ * funil, etapa e o critério dela. O negócio ativo sai pela MESMA regra do motor
+ * (`resolveActiveLeadForContact`): só aberto, e empate não escolhe.
+ *
+ * Best-effort, como `cardDoFunil`: falha de leitura vira contexto vazio, com a
+ * falha no log — o turno segue com o briefing de quem não sabe nada.
+ */
+export async function carregarContextoDoOperador(
+  pool: Pick<pg.Pool, 'query'>,
+  tenantId: string,
+  contactId: string,
+  conversationId: string,
+  limiteDeMensagens: number,
+  log: Pick<Logger, 'warn'>,
+): Promise<ContextoDoOperador> {
+  try {
+    const { rows: leads } = await pool.query<
+      LeadCandidate & {
+        title: string | null;
+        funil: string | null;
+        etapa: string | null;
+        etapa_descricao: string | null;
+      }
+    >(
+      `select l.id, l.organization_id, l.pipeline_id, l.status, l.last_activity_at, l.created_at,
+              l.title, p.name as funil, s.name as etapa, s.description as etapa_descricao
+         from crm_leads l
+         left join crm_stages s on s.id = l.stage_id and s.organization_id = l.organization_id
+         left join crm_pipelines p on p.id = l.pipeline_id and p.organization_id = l.organization_id
+        where l.organization_id = $1 and l.contact_id = $2
+        order by coalesce(l.last_activity_at, l.created_at) desc
+        limit ${MAX_CARDS_NO_BRIEFING}`,
+      [tenantId, contactId],
+    );
+    const { rows: msgs } = await pool.query<{
+      direction: string;
+      sent_via: string | null;
+      body: string | null;
+      type: string | null;
+      sent_at: string | null;
+    }>(
+      `select direction, sent_via, body, type, sent_at
+         from messages
+        where organization_id = $1 and conversation_id = $2
+          and direction in ('inbound', 'outbound')
+        order by sent_at desc nulls last
+        limit $3`,
+      [tenantId, conversationId, Math.max(1, Math.min(limiteDeMensagens, 50))],
+    );
+    const alvo = resolveActiveLeadForContact(leads);
+    const leadAtivo = alvo.routed ? alvo.leadId : null;
+    return {
+      cards: leads.map((l) => ({
+        id: l.id,
+        titulo: l.title,
+        funil: l.funil,
+        etapa: l.etapa,
+        etapaDescricao: l.etapa_descricao,
+        status: l.status,
+        ultimaAtividade: l.last_activity_at ?? l.created_at ?? null,
+        ativo: l.id === leadAtivo,
+      })),
+      mensagens: [...msgs].reverse().map((m) => ({
+        quem: quemFalou(m.direction, m.sent_via),
+        texto: (m.body?.trim() ? m.body.trim() : `[${m.type ?? 'mensagem'}]`).slice(0, MAX_CHARS_POR_MENSAGEM),
+        em: m.sent_at,
+      })),
+      leadAtivo,
+      semAtivoPorque: alvo.routed ? null : alvo.reason,
+    };
+  } catch (err) {
+    log.warn('contexto do operador não carregado — o briefing segue sem conversa e sem negócios', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+    });
+    return { ...CONTEXTO_VAZIO };
+  }
+}
+
+function linhaDoCard(c: CardDoContato): string {
+  const partes = [
+    `lead_id=${c.id}`,
+    c.titulo ? `"${c.titulo}"` : null,
+    c.funil ? `funil "${c.funil}"` : null,
+    c.etapa ? `etapa "${c.etapa}"${c.etapaDescricao ? ` (critério: ${c.etapaDescricao})` : ''}` : 'sem etapa',
+    STATUS_LEGIVEL[c.status] ?? c.status,
+    c.ultimaAtividade ? `última atividade ${c.ultimaAtividade}` : null,
+  ].filter((x): x is string => x !== null);
+  return `- ${partes.join(' · ')}${c.ativo ? '  ← ATIVO' : ''}`;
+}
+
+/** C3 — a regra da ambiguidade, dita com a verdade do contato. */
+function regraDoNegocio(contexto: ContextoDoOperador): string {
+  if (contexto.leadAtivo !== null) {
+    return `O negócio ATIVO é o lead_id=${contexto.leadAtivo}: é sobre ele que as ferramentas de lead operam.`;
+  }
+  if (contexto.cards.length === 0) {
+    return 'Este contato não tem negócio no funil: não chame ferramentas de lead.';
+  }
+  if (contexto.semAtivoPorque === 'ambiguous_open_leads') {
+    return 'Há mais de um negócio aberto e o sistema não sabe qual é o desta conversa: só mova se a conversa disser claramente de qual se trata.';
+  }
+  return 'Nenhum negócio deste contato está aberto.';
+}
+
+function briefingSemDeclaracao(
+  agoraBlock: string,
+  ids: { leadId: string | null; contactId: string; conversationId: string } | undefined,
+  contexto: ContextoDoOperador,
+): string {
+  const linhas: string[] = [];
+  if (agoraBlock !== '') linhas.push(agoraBlock, '');
+  linhas.push('Você foi acionado para organizar o CRM deste contato. Não houve resumo do atendimento: use a conversa e os negócios abaixo.');
+  linhas.push('', 'Conversa (mensagens mais recentes por último):');
+  if (contexto.mensagens.length === 0) linhas.push('(sem mensagens)');
+  for (const m of contexto.mensagens) linhas.push(`[${m.quem}] ${m.texto}`);
+  linhas.push('', `Negócios deste contato (${contexto.cards.length}):`);
+  if (contexto.cards.length === 0) linhas.push('(nenhum)');
+  for (const c of contexto.cards) linhas.push(linhaDoCard(c));
+  linhas.push('', regraDoNegocio(contexto));
+  linhas.push('', ROTEIRO_SEM_DECLARACAO.trim());
+  if (ids !== undefined) {
+    linhas.push(
+      '',
+      `Identificadores deste atendimento: lead_id=${contexto.leadAtivo ?? '(sem negócio ativo)'} · contact_id=${ids.contactId} · conversation_id=${ids.conversationId}.`,
+      'Use os lead_id listados acima — nunca invente UUID. Você não fala com o cliente.',
+    );
+  }
+  return linhas.join('\n');
+}
+
+/**
+ * C4 — o desfecho a partir do que o modelo CHAMOU. "agiu" só com escrita (a
+ * categoria vem do catálogo; fora dele conta como escrita, para não esconder
+ * ação); só leitura = `so_leu`; nada = `nada_a_fazer`.
+ */
+export function classificarDesfecho(ferramentas: readonly string[]): DesfechoDoOperador {
+  if (ferramentas.length === 0) return { tipo: 'nada_a_fazer', porque: 'modelo_nao_chamou_ferramenta' };
+  const escritas = ferramentas.filter((n) => catalogEntry(n)?.category !== 'read').length;
+  if (escritas === 0) return { tipo: 'so_leu', porque: 'so_leitura', ferramentas: ferramentas.length };
+  return { tipo: 'agiu', ferramentas: ferramentas.length, escritas };
+}
+
 /**
  * O CARD do funil (`crm_leads.id`) do contato — que NÃO é o `contact_id`. As
  * ferramentas de lead do Operador operam sobre o card; sem este id o modelo
@@ -214,9 +435,10 @@ export async function cardDoFunil(
 /** O que o Operador decidiu neste turno — vai a `event_log` e, quando muda o que
  *  alguém faria a seguir, à timeline do lead. */
 export type DesfechoDoOperador =
-  | { tipo: 'nada_a_fazer'; porque: 'declaracao_vazia' }
+  | { tipo: 'nada_a_fazer'; porque: 'declaracao_vazia' | 'modelo_nao_chamou_ferramenta' }
   | { tipo: 'pulado'; porque: 'papel_desligado' | 'sem_agente' | 'handoff_humano' }
-  | { tipo: 'agiu'; ferramentas: number };
+  | { tipo: 'so_leu'; porque: 'so_leitura'; ferramentas: number }
+  | { tipo: 'agiu'; ferramentas: number; escritas?: number };
 
 /**
  * Os NOMES das ferramentas que o turno chamou. Só os nomes: argumento carrega o
@@ -569,7 +791,21 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     // tempo: o desfecho não tinha o que persistir (virou log.info) e o aviso
     // precisou de um proxy — a contagem de promessas DECLARADAS, que é um fato
     // sobre o Conversador, não sobre o Operador.
-    const leadCardId = mcp === null ? null : await cardDoFunil(pool, tenantId, leadId, log);
+    // OPS-95: sem declaração, o turno carrega a conversa e os negócios do contato
+    // (o negócio ativo sai da mesma regra); com declaração, segue o card de sempre.
+    const contexto =
+      mcp !== null && declaracao === null
+        ? await carregarContextoDoOperador(
+            pool,
+            tenantId,
+            leadId,
+            payload.conversation_id,
+            agentConfig.historyMessageWindow,
+            log,
+          )
+        : undefined;
+    const leadCardId =
+      mcp === null ? null : contexto !== undefined ? contexto.leadAtivo : await cardDoFunil(pool, tenantId, leadId, log);
 
     // Fuso e idioma da organização numa leitura só (#4260, item 1): o system e o
     // briefing do papel saem na língua do atendimento, sem consulta nova.
@@ -598,6 +834,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
                   promessas,
                   renderAgora(deps.clock?.() ?? new Date(), fusoDoOperador),
                   { leadId: leadCardId, contactId: leadId, conversationId: payload.conversation_id },
+                  contexto,
                 ),
               },
             ],
@@ -635,7 +872,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         originJobId: originJobId,
         conversationId: payload.conversation_id,
         agentId: payload.agent_id,
-        desfecho: { tipo: 'agiu', ferramentas: ferramentasChamadas.length },
+        desfecho: classificarDesfecho(ferramentasChamadas),
         promessasDeclaradas: promessas.length,
         dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
           ferramentasChamadas,
@@ -645,6 +882,8 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         }),
         ferramentasChamadas,
         houveCheckpoint,
+        leadAtivo: leadCardId,
+        cardsDoContato: contexto?.cards.length ?? null,
       },
       log,
     );
@@ -778,6 +1017,10 @@ export async function registrarDesfecho(
     dono: DonoDaPromessa | null;
     ferramentasChamadas: readonly string[];
     houveCheckpoint: boolean | null;
+    /** OPS-95: o negócio que o turno tratou como ativo (o `lead_id` do briefing). */
+    leadAtivo?: string | null;
+    /** OPS-95: quantos negócios o contato tem (só no turno sem declaração). */
+    cardsDoContato?: number | null;
   },
   log: {
     info: (msg: string, fields?: Record<string, unknown>) => void;
@@ -819,6 +1062,8 @@ export async function registrarDesfecho(
           promessa_sem_dono_porque: dono !== null && !dono.assumida ? dono.porque : null,
           houve_checkpoint: entrada.houveCheckpoint,
           origin_job_id: entrada.originJobId,
+          lead_ativo: entrada.leadAtivo ?? null,
+          cards_do_contato: entrada.cardsDoContato ?? null,
         }),
       ],
     );

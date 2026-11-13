@@ -1,0 +1,243 @@
+/**
+ * OPS-95 — O OPERADOR SEM DECLARAÇÃO RECEBE O CONTEXTO, E O DESFECHO NÃO MENTE.
+ *
+ * Nos gatilhos fala humana, handoff e assistido não existe turno do Conversador
+ * antes do Operador, e por isso não há declaração. O briefing dizia "fechamento
+ * incompleto… na dúvida, não faça nada" e entregava três ids; com o contato sem
+ * negócio aberto, ainda proibia as ferramentas de lead. Medido em produção (José,
+ * 13/11/2026): o Operador leu a conversa e o contato e parou, e o desfecho gravado
+ * foi "agiu".
+ *
+ *   C1 — o turno sem declaração recebe as últimas mensagens e TODOS os negócios do
+ *        contato, com funil, etapa (e o critério dela) e status;
+ *   C3 — o briefing lista os negócios e diz a regra da ambiguidade;
+ *   C4 — "agiu" só com ferramenta de escrita; "só leu" e "nada a fazer" com porquê;
+ *        o negócio ativo e quantos o contato tem vão ao `event_log`.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ROTEIRO_SEM_DECLARACAO,
+  carregarContextoDoOperador,
+  classificarDesfecho,
+  registrarDesfecho,
+  renderBriefingDoOperador,
+  type ContextoDoOperador,
+} from "@/lib/agent-engine/agent/operator-turn";
+import type { DeclaracaoDoTurno } from "@/lib/agent-engine/agent/declaracao";
+
+const IDS = {
+  leadId: null as string | null,
+  contactId: "33333333-3333-4333-8333-333333333333",
+  conversationId: "22222222-2222-4222-8222-222222222222",
+};
+
+const card = (
+  id: string,
+  status: string,
+  etapa: string,
+  extra: Partial<ContextoDoOperador["cards"][number]> = {},
+): ContextoDoOperador["cards"][number] => ({
+  id,
+  titulo: `Negócio ${id}`,
+  funil: "Previdenciário",
+  etapa,
+  etapaDescricao: `critério de ${etapa}`,
+  status,
+  ultimaAtividade: "2026-11-10T12:00:00.000Z",
+  ativo: false,
+  ...extra,
+});
+
+const MENSAGENS: ContextoDoOperador["mensagens"] = [
+  { quem: "cliente", texto: "assinei o contrato ontem", em: "2026-11-11T10:00:00.000Z" },
+  { quem: "equipe", texto: "perfeito, já registrei", em: "2026-11-11T10:05:00.000Z" },
+];
+
+describe("C1/C3 — briefing do turno sem declaração", () => {
+  it("o caso da ea4cefcb: 4 negócios encerrados aparecem, e as ferramentas de lead NÃO são proibidas", () => {
+    const contexto: ContextoDoOperador = {
+      mensagens: MENSAGENS,
+      cards: [
+        card("a1", "won", "6. Contrato assinado"),
+        card("a2", "won", "6. Contrato assinado"),
+        card("a3", "won", "6. Contrato assinado"),
+        card("a4", "lost", "7. Não avançou"),
+      ],
+      leadAtivo: null,
+      semAtivoPorque: "no_open_lead",
+    };
+    const texto = renderBriefingDoOperador(null, [], "", IDS, contexto);
+
+    for (const id of ["a1", "a2", "a3", "a4"]) expect(texto).toContain(`lead_id=${id}`);
+    expect(texto).toContain('etapa "7. Não avançou"');
+    expect(texto).toContain("critério de 7. Não avançou");
+    expect(texto).toContain("perdido");
+    expect(texto).toContain("ganho");
+    expect(texto).toContain("Nenhum negócio deste contato está aberto");
+    expect(texto, "a proibição mentia: o contato TEM negócios").not.toContain("não chame ferramentas de lead");
+    expect(texto, "a frase descrevia outro caso").not.toContain("fechamento incompleto");
+    expect(texto).not.toContain("Na dúvida, não faça nada");
+  });
+
+  it("a conversa chega, mais recente por último, com quem falou", () => {
+    const texto = renderBriefingDoOperador(null, [], "", IDS, {
+      mensagens: MENSAGENS,
+      cards: [],
+      leadAtivo: null,
+      semAtivoPorque: "no_open_lead",
+    });
+    const cliente = texto.indexOf("[cliente] assinei o contrato ontem");
+    const equipe = texto.indexOf("[equipe] perfeito, já registrei");
+    expect(cliente).toBeGreaterThan(-1);
+    expect(equipe).toBeGreaterThan(cliente);
+  });
+
+  it("um negócio aberto: marcado como ATIVO e é o lead_id dos identificadores", () => {
+    const texto = renderBriefingDoOperador(null, [], "", { ...IDS, leadId: "b2" }, {
+      mensagens: [],
+      cards: [card("b1", "lost", "7. Não avançou"), card("b2", "open", "3. Entendendo o caso", { ativo: true })],
+      leadAtivo: "b2",
+      semAtivoPorque: null,
+    });
+    expect(texto).toMatch(/lead_id=b2 [^\n]*ATIVO/);
+    expect(texto).not.toMatch(/lead_id=b1 [^\n]*ATIVO/);
+    expect(texto).toContain("Identificadores deste atendimento: lead_id=b2");
+  });
+
+  it("dois abertos empatados: a regra da ambiguidade, sem escolher por ele", () => {
+    const texto = renderBriefingDoOperador(null, [], "", IDS, {
+      mensagens: [],
+      cards: [card("c1", "open", "2. Já respondi"), card("c2", "open", "4. Qualificada")],
+      leadAtivo: null,
+      semAtivoPorque: "ambiguous_open_leads",
+    });
+    expect(texto).toContain("mais de um negócio aberto");
+    expect(texto).toContain("só mova se a conversa disser claramente");
+  });
+
+  it("contato sem negócio nenhum: aí sim, nada de ferramenta de lead", () => {
+    const texto = renderBriefingDoOperador(null, [], "", IDS, {
+      mensagens: MENSAGENS,
+      cards: [],
+      leadAtivo: null,
+      semAtivoPorque: "no_open_lead",
+    });
+    expect(texto).toContain("não tem negócio no funil");
+  });
+
+  it("o roteiro vem de UM ponto só (o texto escolhido é colado nele)", () => {
+    expect(ROTEIRO_SEM_DECLARACAO.trim().length).toBeGreaterThan(0);
+    const texto = renderBriefingDoOperador(null, [], "", IDS, {
+      mensagens: [],
+      cards: [],
+      leadAtivo: null,
+      semAtivoPorque: "no_open_lead",
+    });
+    expect(texto).toContain(ROTEIRO_SEM_DECLARACAO.trim());
+  });
+
+  it("com declaração, o briefing de sempre não muda (o contexto não entra)", () => {
+    const d: DeclaracaoDoTurno = {
+      intencoes: [{ o_que: "quer remarcar", evidencia: "não posso terça" }],
+      promessas: [],
+      nada_a_declarar: false,
+    };
+    const contexto: ContextoDoOperador = { mensagens: MENSAGENS, cards: [card("z", "open", "1")], leadAtivo: "z", semAtivoPorque: null };
+    expect(renderBriefingDoOperador(d, [], "", IDS, contexto)).toBe(renderBriefingDoOperador(d, [], "", IDS));
+  });
+});
+
+describe("C1 — carregarContextoDoOperador", () => {
+  function pool(leads: unknown[], mensagens: unknown[]) {
+    return {
+      query: vi.fn(async (sql: string) => (/from crm_leads/.test(sql) ? { rows: leads } : { rows: mensagens })),
+    };
+  }
+  const lead = (id: string, status: string, ultima: string) => ({
+    id,
+    organization_id: "org-1",
+    pipeline_id: "p-1",
+    status,
+    last_activity_at: ultima,
+    created_at: "2026-10-01T00:00:00Z",
+    title: `Negócio ${id}`,
+    funil: "Previdenciário",
+    etapa: "5. Colhendo documentos",
+    etapa_descricao: "documentos chegando",
+  });
+
+  it("lista todos os negócios, resolve o ativo pela regra do motor e põe as mensagens em ordem", async () => {
+    const p = pool(
+      [lead("x1", "lost", "2026-11-12T00:00:00Z"), lead("x2", "open", "2026-11-10T00:00:00Z")],
+      [
+        { direction: "outbound", sent_via: "external_device", body: "oi, recebi", type: "text", sent_at: "2026-11-11T10:05:00Z" },
+        { direction: "inbound", sent_via: null, body: null, type: "audio", sent_at: "2026-11-11T10:00:00Z" },
+      ],
+    );
+    const c = await carregarContextoDoOperador(p as never, "org-1", "ct-1", "cv-1", 20, { warn: vi.fn() });
+
+    expect(c.cards.map((x) => x.id)).toEqual(["x1", "x2"]);
+    expect(c.leadAtivo).toBe("x2");
+    expect(c.cards.find((x) => x.id === "x2")?.ativo).toBe(true);
+    expect(c.cards[0]).toMatchObject({ funil: "Previdenciário", etapa: "5. Colhendo documentos", etapaDescricao: "documentos chegando" });
+    expect(c.mensagens.map((m) => m.quem)).toEqual(["cliente", "equipe"]);
+    expect(c.mensagens[0]!.texto).toBe("[audio]");
+    // As duas leituras filtram a organização e o contato/conversa.
+    for (const [, params] of p.query.mock.calls as unknown as Array<[string, unknown[]]>) expect(params[0]).toBe("org-1");
+  });
+
+  it("leitura que falha: contexto vazio e a falha no log — o turno segue", async () => {
+    const warn = vi.fn();
+    const p = { query: vi.fn(async () => Promise.reject(new Error("connection terminated"))) };
+    const c = await carregarContextoDoOperador(p as never, "org-1", "ct-1", "cv-1", 20, { warn });
+    expect(c).toEqual({ mensagens: [], cards: [], leadAtivo: null, semAtivoPorque: "no_open_lead" });
+    expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe("C4 — desfecho honesto", () => {
+  it("nenhuma ferramenta: nada a fazer, com o porquê", () => {
+    expect(classificarDesfecho([])).toEqual({ tipo: "nada_a_fazer", porque: "modelo_nao_chamou_ferramenta" });
+  });
+
+  it("só leitura: so_leu (o caso medido no José)", () => {
+    expect(
+      classificarDesfecho(["crm_get_conversation_history", "crm_get_conversation_history", "crm_get_contact", "crm_get_contact"]),
+    ).toEqual({ tipo: "so_leu", porque: "so_leitura", ferramentas: 4 });
+  });
+
+  it("com escrita: agiu, contando as escritas", () => {
+    expect(classificarDesfecho(["crm_list_leads", "crm_move_lead_stage"])).toEqual({ tipo: "agiu", ferramentas: 2, escritas: 1 });
+  });
+
+  it("ferramenta fora do catálogo conta como escrita (não esconde ação)", () => {
+    expect(classificarDesfecho(["mcp_externo_qualquer"])).toMatchObject({ tipo: "agiu", escritas: 1 });
+  });
+
+  it("o event_log grava o negócio ativo e quantos o contato tem", async () => {
+    const inserts: unknown[][] = [];
+    const pool = { query: vi.fn(async (_sql: string, params: unknown[]) => { inserts.push(params); return { rows: [] }; }) };
+    await registrarDesfecho(
+      pool as never,
+      {
+        tenantId: "org-1",
+        leadId: "ct-1",
+        jobId: "job-1",
+        originJobId: null,
+        conversationId: "cv-1",
+        agentId: "ag-1",
+        desfecho: { tipo: "so_leu", porque: "so_leitura", ferramentas: 2 },
+        promessasDeclaradas: 0,
+        dono: null,
+        ferramentasChamadas: ["crm_get_contact", "crm_get_conversation_history"],
+        houveCheckpoint: false,
+        leadAtivo: null,
+        cardsDoContato: 4,
+      },
+      { info: vi.fn(), warn: vi.fn() },
+    );
+    const payload = JSON.parse(inserts[0]![2] as string);
+    expect(payload).toMatchObject({ desfecho: "so_leu", porque: "so_leitura", lead_ativo: null, cards_do_contato: 4 });
+  });
+});
