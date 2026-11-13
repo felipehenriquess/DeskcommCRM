@@ -121,12 +121,15 @@ describe("a resposta ao cliente em agente assistido continua barrada", () => {
 });
 
 describe("fiação", () => {
-  it("só o turno do Operador abre mão de automatic", () => {
+  it("só o Operador e o follow-up com a flag abrem mão de automatic", () => {
     const fonte = (f: string) => readFileSync(join(process.cwd(), f), "utf8");
     const operador = fonte("lib/agent-engine/agent/operator-turn.ts");
     const bloco = operador.slice(operador.indexOf("setExecutionAgentOperation({"));
     expect(bloco.slice(0, bloco.indexOf("});"))).toContain("exigeModoAutomatico: false");
-    expect(fonte("lib/agent-engine/agent/inbound-turn.ts")).not.toContain("exigeModoAutomatico");
+    // No turno de resposta, só condicionado à flag do follow-up (OPS-82 B2).
+    const resposta = fonte("lib/agent-engine/agent/inbound-turn.ts");
+    expect(resposta.match(/exigeModoAutomatico/g)).toHaveLength(1);
+    expect(resposta).toContain("...(followupEnviaNoAssistido ? { exigeModoAutomatico: false } : {})");
   });
 });
 

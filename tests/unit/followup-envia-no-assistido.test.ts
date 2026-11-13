@@ -103,6 +103,7 @@ vi.mock('@/lib/agent-engine/agent/playbook', async (importOriginal) => ({
   loadSkills: vi.fn(async () => []),
 }));
 
+import { assertAgentOperationPg, type AgentOperationContext } from '@/lib/ai/agents/operation';
 import {
   createInboundTurnHandler,
   runAgentTurn,
@@ -289,5 +290,88 @@ describe('flag followup_envia_no_assistido', () => {
 
     expect(mocks.draft).not.toHaveBeenCalled();
     expect(mocks.operacao).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A GUARDA DE OPERAÇÃO — o envio de verdade (OPS-82 B2 / OPS-95).
+ *
+ * Os testes acima param em `setExecutionAgentOperation`. Depois dele, cada
+ * efeito do turno (ferramentas, `runBeforeSend`, o envio) passa por
+ * `assertAgentOperationPg`, que exigia `operation_mode = 'automatic'`. Aqui o
+ * contexto que o turno montou passa pela guarda REAL, com o agente como o banco
+ * o mostra no momento do envio.
+ */
+describe('a guarda de operação no envio do follow-up', () => {
+  const linha = (operation_mode: string, extra: Record<string, unknown> = {}) => ({
+    query: vi.fn(async () => ({
+      rows: [
+        {
+          published_version_id: 'version-A',
+          operation_revision: '7',
+          operation_mode,
+          paused_at: null,
+          archived_at: null,
+          ...extra,
+        },
+      ],
+    })),
+  });
+  const contextoMontado = (): AgentOperationContext => {
+    expect(mocks.operacao, 'o turno não chegou ao caminho de envio').toHaveBeenCalledTimes(1);
+    return mocks.operacao.mock.calls[0]![0] as AgentOperationContext;
+  };
+
+  it('flag LIGADA + assistido: a guarda deixa o follow-up enviar', async () => {
+    const a = agente(true);
+    await turnoDeFollowup(pool(a), a);
+    await expect(assertAgentOperationPg(linha('assisted') as never, contextoMontado())).resolves.toBeUndefined();
+  });
+
+  it('flag LIGADA + assistido: pausa, versão e revisão continuam barrando', async () => {
+    const a = agente(true);
+    await turnoDeFollowup(pool(a), a);
+    const c = contextoMontado();
+    for (const mudanca of [
+      { paused_at: '2026-11-13T10:00:00Z' },
+      { archived_at: '2026-11-13T10:00:00Z' },
+      { published_version_id: 'version-B' },
+      { operation_revision: '8' },
+    ]) {
+      await expect(assertAgentOperationPg(linha('assisted', mudanca) as never, c)).rejects.toThrow('service_boundary_stale');
+    }
+  });
+
+  it('flag DESLIGADA + assistido: o follow-up não chega ao envio (vira rascunho)', async () => {
+    const a = agente(false);
+    await turnoDeFollowup(pool(a), a);
+    expect(mocks.operacao).not.toHaveBeenCalled();
+    expect(mocks.draft).toHaveBeenCalledTimes(1);
+  });
+
+  it('resposta comum (inbound) com a flag + assistido: não chega ao envio', async () => {
+    const a = agente(true);
+    await createInboundTurnHandler(deps)(inbound as never, pool(a) as never, { workerId: 'w' });
+    expect(mocks.operacao).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('resposta comum de agente AUTOMÁTICO: a guarda segue exigindo automatic (como antes)', async () => {
+    const a = { ...agente(true), operationMode: 'automatic', toolIds: [] } as unknown as PublishedAgentConfig;
+    // O turno segue até o modelo, que este harness não tem; mede-se o contexto montado.
+    await createInboundTurnHandler(deps)(inbound as never, pool(a) as never, { workerId: 'w' }).catch(() => undefined);
+    const c = contextoMontado();
+    await expect(assertAgentOperationPg(linha('automatic') as never, c)).resolves.toBeUndefined();
+    await expect(assertAgentOperationPg(linha('assisted') as never, c), 'virou assistido no meio do turno').rejects.toThrow(
+      'service_boundary_stale',
+    );
+  });
+
+  it('follow-up de agente AUTOMÁTICO sem a flag: como antes', async () => {
+    const a = { ...agente(false), operationMode: 'automatic' } as PublishedAgentConfig;
+    await turnoDeFollowup(pool(a), a);
+    const c = contextoMontado();
+    await expect(assertAgentOperationPg(linha('automatic') as never, c)).resolves.toBeUndefined();
+    await expect(assertAgentOperationPg(linha('assisted') as never, c)).rejects.toThrow('service_boundary_stale');
   });
 });

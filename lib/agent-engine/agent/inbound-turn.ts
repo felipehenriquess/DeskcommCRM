@@ -3428,6 +3428,12 @@ async function executarTurnoDoAgente(
           agentId: agentConfig.agentId,
           versionId: agentConfig.versionId,
           revision: agentConfig.operationRevision,
+          // OPS-82 B2: com a flag na versão publicada, o FOLLOW-UP envia mesmo
+          // com o agente assistido. Sem isto a guarda de operação, que exige
+          // `automatic`, barrava o envio que a flag liberou. A resposta comum
+          // continua exigindo `automatic`; pausa, versão, revisão, janela e teto
+          // seguem valendo.
+          ...(followupEnviaNoAssistido ? { exigeModoAutomatico: false } : {}),
         }
       : undefined;
   if (agentOperation) setExecutionAgentOperation(agentOperation);
