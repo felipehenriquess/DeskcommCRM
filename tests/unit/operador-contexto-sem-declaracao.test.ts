@@ -17,6 +17,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ROTEIRO_A_V2,
+  ROTEIRO_B_V2,
   ROTEIRO_SEM_DECLARACAO,
   carregarContextoDoOperador,
   classificarDesfecho,
@@ -135,6 +137,20 @@ describe("C1/C3 — briefing do turno sem declaração", () => {
       semAtivoPorque: "no_open_lead",
     });
     expect(texto).toContain(ROTEIRO_SEM_DECLARACAO.trim());
+  });
+
+  it("o padrão é o roteiro B-v2 (encerrado só sinaliza); o A-v2 fica trocável, ambos como vieram do Prompts", () => {
+    expect(ROTEIRO_SEM_DECLARACAO).toBe(ROTEIRO_B_V2);
+    expect(ROTEIRO_B_V2).toHaveLength(1610);
+    expect(ROTEIRO_A_V2).toHaveLength(1862);
+    expect(ROTEIRO_B_V2).toContain("nunca mova nem reabra");
+    expect(ROTEIRO_A_V2).toContain("reabra e mova só se");
+  });
+
+  it("os identificadores vêm ANTES do roteiro (ele diz 'o conversation_id acima') e o registro não vai para a descrição", () => {
+    const texto = renderBriefingDoOperador(null, [], "", IDS, { mensagens: [], cards: [], leadAtivo: null, semAtivoPorque: "no_open_lead" });
+    expect(texto.indexOf("Identificadores deste atendimento")).toBeLessThan(texto.indexOf(ROTEIRO_SEM_DECLARACAO));
+    expect(texto).toContain("Não grave esse registro na descrição do card");
   });
 
   it("com declaração, o briefing de sempre não muda (o contexto não entra)", () => {

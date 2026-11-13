@@ -193,18 +193,46 @@ export function renderBriefingDoOperador(
 // leu e parou. Aqui o turno passa a levar o que ele precisaria buscar sozinho.
 
 /**
- * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. A redação final
- * (variante "reabre" ou "só sinaliza" para negócio encerrado) é decisão de
- * produto e entra AQUI, sem tocar no resto do briefing.
+ * Roteiro v2, variante B (Prompts · Kanbro, 13/11/2026; revisado pelo QA):
+ * negócio encerrado NUNCA é movido nem reaberto, só sinalizado. Texto colado
+ * como veio — não editar aqui; a redação é do time de prompts.
  */
-export const ROTEIRO_SEM_DECLARACAO = [
-  'O que fazer:',
-  '1. Compare o que a conversa mostra com a etapa do negócio ATIVO. O critério de cada etapa está ao lado dela.',
-  '2. Mova o negócio de etapa só se a conversa sustentar claramente a etapa nova.',
-  '3. Atualize campos e marcadores só com o que foi dito na conversa.',
-  '4. Negócio ENCERRADO (ganho ou perdido) não se altera aqui.',
-  '5. Se nada mudou, termine sem chamar ferramenta de escrita.',
-].join('\n');
+export const ROTEIRO_B_V2 = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
+
+1. Leia a conversa (crm_get_conversation_history com o conversation_id acima). Considere as mensagens do cliente e as da equipe.
+2. Liste todos os cards deste contato (crm_list_leads com o contact_id acima). O contato pode ter mais de um card. Veja a etapa de cada um e o que cada etapa significa (crm_list_stages traz a descrição de cada etapa do funil).
+3. Para cada card, compare a etapa atual com o que a conversa sustenta hoje.
+4. Mova um card (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
+5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual card ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
+6. Card encerrado (ganho ou perdido): nunca mova nem reabra. Se a conversa mostrar retomada, apenas registre isso como sinal para a equipe. Card encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
+7. Registre, em poucas linhas: os fatos novos do caso que a conversa trouxe (o que o cliente disse, enviou ou não tem) e o motivo da sua decisão (o que moveu e por quê, com a frase que sustenta, ou por que não moveu). Nunca copie para o registro CPF, número de documento, senha, dado de saúde ou telefone.
+Não fale com o cliente.`;
+
+/** Roteiro v2, variante A: pode reabrir negócio encerrado com retomada clara. */
+export const ROTEIRO_A_V2 = `Neste turno ninguém do atendimento automático falou com o cliente: a conversa andou por uma pessoa da equipe, por uma passagem para humano ou por uma resposta revisada. Não há resumo pronto do que aconteceu. Você mesmo precisa ler e decidir.
+
+1. Leia a conversa (crm_get_conversation_history com o conversation_id acima). Considere as mensagens do cliente e as da equipe.
+2. Liste todos os cards deste contato (crm_list_leads com o contact_id acima). O contato pode ter mais de um card. Veja a etapa de cada um e o que cada etapa significa (crm_list_stages traz a descrição de cada etapa do funil).
+3. Para cada card, compare a etapa atual com o que a conversa sustenta hoje.
+4. Mova um card (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
+5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual card ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
+6. Card encerrado (ganho ou perdido): reabra e mova só se a conversa mostrar retomada clara do mesmo assunto pelo cliente, por exemplo pedindo para seguir, enviando o que faltava ou aceitando a proposta. Retomada de assunto novo não reabre o card antigo. Na dúvida, não reabra. Se o contato tiver mais de 1 card encerrado do mesmo assunto, não reabra nenhum; registre para a equipe conferir. Card encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
+7. Registre, em poucas linhas: os fatos novos do caso que a conversa trouxe (o que o cliente disse, enviou ou não tem) e o motivo da sua decisão (o que moveu e por quê, com a frase que sustenta, ou por que não moveu). Nunca copie para o registro CPF, número de documento, senha, dado de saúde ou telefone.
+Não fale com o cliente.`;
+
+/**
+ * O ROTEIRO do turno sem declaração — PONTO ÚNICO. Trocar de variante é trocar
+ * esta linha (decisão de produto C5: B só sinaliza; A reabre).
+ */
+export const ROTEIRO_SEM_DECLARACAO: string = ROTEIRO_B_V2;
+
+/**
+ * CONTORNO até existir onde guardar o registro do passo 7 sem apagar o anterior
+ * (F2 do OPS-95): `crm_update_lead description` SUBSTITUI o texto, então o
+ * registro sai como texto final do turno, não como escrita na descrição.
+ */
+const ONDE_REGISTRAR =
+  'O registro do passo 7 é a sua resposta final em texto. Não grave esse registro na descrição do card (crm_update_lead description substitui o que já estava escrito).';
 
 /** Um negócio do contato, como o briefing o mostra. */
 export interface CardDoContato {
@@ -374,14 +402,14 @@ function briefingSemDeclaracao(
   if (contexto.cards.length === 0) linhas.push('(nenhum)');
   for (const c of contexto.cards) linhas.push(linhaDoCard(c));
   linhas.push('', regraDoNegocio(contexto));
-  linhas.push('', ROTEIRO_SEM_DECLARACAO.trim());
   if (ids !== undefined) {
     linhas.push(
       '',
       `Identificadores deste atendimento: lead_id=${contexto.leadAtivo ?? '(sem negócio ativo)'} · contact_id=${ids.contactId} · conversation_id=${ids.conversationId}.`,
-      'Use os lead_id listados acima — nunca invente UUID. Você não fala com o cliente.',
+      'Use os lead_id listados acima — nunca invente UUID.',
     );
   }
+  linhas.push('', ROTEIRO_SEM_DECLARACAO.trim(), '', ONDE_REGISTRAR);
   return linhas.join('\n');
 }
 
