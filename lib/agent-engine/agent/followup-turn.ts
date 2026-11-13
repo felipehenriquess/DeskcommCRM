@@ -65,6 +65,7 @@ import {
   JobSettledError,
   ritualBlocks,
   runAgentTurn,
+  TetoDeEnvioAdiouError,
   type InboundTurnDeps,
   type LeadCheckpointRow,
 } from './inbound-turn';
@@ -1215,35 +1216,63 @@ async function runFlowDrivenTurn(
     // O card do negócio entra no turno (ver `negocio-do-followup.ts`). Lido
     // ANTES do turno porque `buildOpening` é síncrono; falha vira bloco vazio.
     const negocioBlock = await carregarBlocoDoNegocio(pool, target.tenantId, target.leadId, runLog);
-    await runAgentTurn(deps, job, pool, ctx, {
-      channelSessionId: target.channelSessionId,
-      conversationId: target.conversationId,
-      historicoDoFollowup: {
-        jobId: job.id,
-        async registrar(fase, candidata) {
-          try {
-            await pool.query("select public.fn_followup_registrar_envio($1,$2,$3,$4,$5)", [
-              job.organization_id,
-              job.id,
-              fase === "gerada" ? "followup_message_generated" : "followup_send_partial",
-              `${job.id}:${job.attempts}:${candidata}`,
-              { candidata },
-            ]);
-          } catch {
-            runLog.warn("falha ao registrar a etapa de envio no dossiê", { fase });
-          }
+    try {
+      await runAgentTurn(deps, job, pool, ctx, {
+        channelSessionId: target.channelSessionId,
+        conversationId: target.conversationId,
+        historicoDoFollowup: {
+          jobId: job.id,
+          async registrar(fase, candidata) {
+            try {
+              await pool.query("select public.fn_followup_registrar_envio($1,$2,$3,$4,$5)", [
+                job.organization_id,
+                job.id,
+                fase === "gerada" ? "followup_message_generated" : "followup_send_partial",
+                `${job.id}:${job.attempts}:${candidata}`,
+                { candidata },
+              ]);
+            } catch {
+              runLog.warn("falha ao registrar a etapa de envio no dossiê", { fase });
+            }
+          },
         },
-      },
-      buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) => {
-        const temporalBlock = buildTemporalBlock({ now: clock(), lastInbound: lastInboundOf(context) });
-        return buildFlowStepOpeningMessage(
-          temporalBlock,
-          ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
-          negocioBlock,
-          input.promptHint,
-        );
-      },
-    });
+        buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) => {
+          const temporalBlock = buildTemporalBlock({ now: clock(), lastInbound: lastInboundOf(context) });
+          return buildFlowStepOpeningMessage(
+            temporalBlock,
+            ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
+            negocioBlock,
+            input.promptHint,
+          );
+        },
+      });
+    } catch (err) {
+      // OPS-90 — O TETO DE ENVIO, como a janela anti-ban acima: o adiamento volta
+      // para a inscrição. Sem isto o job só voltava à fila e o dead-man (~11 h)
+      // matava a inscrição antes da abertura do teto, no dia seguinte.
+      if (!(err instanceof TetoDeEnvioAdiouError)) throw err;
+      const ate = err.veto.nextAllowedAt;
+      await rescheduleReentry(pool, {
+        tenantId: target.tenantId,
+        leadId: target.leadId,
+        jobId: job.id,
+        at: ate,
+        payload: job.payload,
+      });
+      runLog.info('passo de IA do fluxo adiado pelo teto de envio do número', {
+        code: err.veto.code,
+        next_run_at: ate.toISOString(),
+      });
+      await complete(pool, {
+        jobId: job.id,
+        jobClaim: claimOfJob(job),
+        organizationId: target.tenantId,
+        enrollmentId,
+        nodeId,
+        result: { kind: 'deferred', until: ate, reason: err.veto.code },
+      });
+      return;
+    }
     const result = await resultadoDoEnvioDoFollowup(pool,job.organization_id,job.id);
     await complete(pool, { jobId:job.id,jobClaim:claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result });
     return;

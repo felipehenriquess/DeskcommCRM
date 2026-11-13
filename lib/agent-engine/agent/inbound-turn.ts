@@ -2961,6 +2961,47 @@ async function followupEnviaNoAssistidoDoAgente(
   }
 }
 
+/**
+ * O teto de envio adiou o passo de um FLUXO de follow-up. Quem adia é o
+ * `followup-turn` (cron `at` na abertura + `deferred` para a inscrição), que
+ * segura a claim do job para isso; aqui o turno só devolve o veto.
+ */
+export class TetoDeEnvioAdiouError extends JobSettledError {
+  constructor(readonly veto: { code: string; nextAllowedAt: Date }) {
+    super(`cap de envio (${veto.code}) atingido — passo do fluxo adiado para a próxima abertura`);
+  }
+}
+
+/**
+ * O teto de envio (warm-up ou limite diário) vetou o turno inteiro e nada saiu:
+ * o job volta a `pending` para a próxima abertura, sem gastar `attempts`.
+ *
+ * Passo de FLUXO de follow-up é a exceção (OPS-90): devolver o job à fila deixava
+ * a inscrição sem o `action_deferred`, e o dead-man da ação (~11 h) a matava com
+ * `action_turn_never_completed` antes da abertura do teto, que é o dia seguinte.
+ * Ali o adiamento sobe ao `followup-turn`, o mesmo contrato da janela anti-ban.
+ */
+export async function adiarPeloTetoDeEnvio(
+  pool: pg.Pool,
+  job: JobRow,
+  workerId: string,
+  veto: { code: string; nextAllowedAt: Date },
+  agora: Date,
+): Promise<void> {
+  if (
+    job.kind === 'followup_turn' &&
+    typeof job.payload.followup_enrollment_id === 'string' &&
+    typeof job.payload.node_id === 'string'
+  ) {
+    throw new TetoDeEnvioAdiouError(veto);
+  }
+  await rescheduleJob(pool, job.id, workerId, {
+    acquiredAt: claimOfJob(job)?.acquired_at,
+    delayMs: Math.max(veto.nextAllowedAt.getTime() - agora.getTime(), 1_000),
+    reason: `cap de envio (${veto.code}) atingido — turno adiado para a próxima abertura`,
+  });
+}
+
 async function executarTurnoDoAgente(
   deps: InboundTurnDeps,
   job: JobRow | null,
@@ -8518,11 +8559,7 @@ async function executarTurnoDoAgente(
       // turno, e o TS reabre a união (perde o `!== null`) depois de qualquer chamada — o
       // valor JÁ CHECADO não muda, só a inferência precisa de um nome que não reatribui.
       const veto = pacingCapVeto;
-      await rescheduleJob(pool, liveJob().id, ctx.workerId, {
-        acquiredAt: claimOfJob(liveJob())?.acquired_at,
-        delayMs: Math.max(veto.nextAllowedAt.getTime() - clock().getTime(), 1_000),
-        reason: `cap de envio (${veto.code}) atingido — turno adiado para a próxima abertura`,
-      });
+      await adiarPeloTetoDeEnvio(pool, liveJob(), ctx.workerId, veto, clock());
       runLog.info('turno adiado — cap de envio atingido antes de qualquer mensagem sair', {
         code: veto.code,
         proxima_abertura: veto.nextAllowedAt.toISOString(),

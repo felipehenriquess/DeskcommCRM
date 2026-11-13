@@ -319,8 +319,10 @@ describe("inbound-turn: só no ramo represado, e só depois da regex dizer não"
     // O bloco inteiro só reagenda, grava observação/alerta e encerra o job —
     // nenhuma escrita que silencie, bloqueie ou mande mensagem.
     expect(bloco).not.toMatch(/bot_silenced_until|force_human|is_blocked|insert into public\.messages/);
-    // E o que ele faz DEPOIS do veto é o mesmo de sempre: o reagendamento.
-    expect(bloco).toContain("await rescheduleJob(");
+    // E o que ele faz DEPOIS do veto é o mesmo de sempre: o reagendamento
+    // (desde a OPS-90 em `adiarPeloTetoDeEnvio`, que no passo de fluxo devolve o
+    // adiamento à inscrição em vez de reagendar por baixo dela).
+    expect(bloco).toContain("await adiarPeloTetoDeEnvio(");
   });
 });
 
