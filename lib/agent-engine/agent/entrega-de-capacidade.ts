@@ -157,6 +157,25 @@ export const FORA_DO_OPERADOR: readonly string[] = [
   'crm_draft_proposal',
   'crm_preparar_proposta',
   'crm_start_conversation_and_send',
+  // O que faz o cliente receber algo DEPOIS, por outro caminho (QA, OPS-95).
+  // O Operador só organiza o CRM; nenhuma destas é necessária a esse papel.
+  // Rascunho que uma pessoa envia; sugestão de retomada enviada após aprovação.
+  'crm_create_conversation_draft',
+  'crm_propose_reactivation',
+  // Follow-up: o turno de retorno fala com o cliente.
+  'crm_schedule_followup',
+  'crm_enroll_followup_flow',
+  // Agenda: convite, aviso e lembrete; o comparecimento dispara a recuperação.
+  'crm_book_appointment',
+  'crm_find_and_book_appointment',
+  'crm_reschedule_appointment',
+  'crm_confirm_appointment',
+  'crm_cancel_appointment',
+  'crm_set_appointment_outcome',
+  // Regra automática ligada pode falar com o cliente.
+  'crm_set_automation_rule_active',
+  // Devolver a conversa à IA faz a IA voltar a responder.
+  'crm_resume_ai_attendance',
 ];
 
 /**

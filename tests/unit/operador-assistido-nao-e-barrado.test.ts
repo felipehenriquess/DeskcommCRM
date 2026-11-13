@@ -18,7 +18,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { maoDoOperador } from "@/lib/agent-engine/agent/entrega-de-capacidade";
+import { FORA_DO_OPERADOR, maoDoOperador } from "@/lib/agent-engine/agent/entrega-de-capacidade";
+import { BLOCKED_TOOL_IDS } from "@/lib/agent-engine/edge/crm/mcp-tools";
+import { TOOL_CATALOG } from "@/lib/mcp/tools/catalog";
 import { assertAgentOperationPg, type AgentOperationContext } from "@/lib/ai/agents/operation";
 import { guardServiceTools, setExecutionAgentOperation, withServiceJob } from "@/lib/atendimento/fronteira-server";
 import type { JobRow, Queryable } from "@/lib/agent-engine/queue/queue";
@@ -140,5 +142,59 @@ describe("sem exigir automatic, o Operador continua sem como falar com o cliente
     // ausência da ferramenta — que vale também para agente automático.
     const mao = maoDoOperador({ operatorToolIds: ["crm_start_conversation_and_send", "crm_move_lead_stage"] });
     expect(mao.toolIds).toEqual(["crm_move_lead_stage"]);
+  });
+});
+
+/**
+ * Ferramentas que fazem o cliente receber algo — agora ou DEPOIS, por outro
+ * caminho (QA, 13/11/2026). Verificado no catálogo e nos handlers:
+ * - envio direto: crm_send_whatsapp_message, crm_start_conversation_and_send;
+ * - rascunho que uma pessoa envia: crm_create_conversation_draft;
+ * - sugestão de retomar contato, enviada após aprovação: crm_propose_reactivation;
+ * - follow-up: crm_schedule_followup, crm_enroll_followup_flow;
+ * - agenda (convite, aviso, lembrete; o comparecimento dispara a recuperação de
+ *   quem faltou): crm_book_appointment, crm_find_and_book_appointment,
+ *   crm_reschedule_appointment, crm_confirm_appointment, crm_cancel_appointment,
+ *   crm_set_appointment_outcome;
+ * - regra automática ligada pode falar com o cliente: crm_set_automation_rule_active;
+ * - devolver a conversa à IA (a IA volta a responder): crm_resume_ai_attendance;
+ * - passagem a humano (avisa o cliente): crm_request_human_handoff.
+ */
+const GERA_MENSAGEM = [
+  "crm_send_whatsapp_message",
+  "crm_start_conversation_and_send",
+  "crm_create_conversation_draft",
+  "crm_propose_reactivation",
+  "crm_schedule_followup",
+  "crm_enroll_followup_flow",
+  "crm_book_appointment",
+  "crm_find_and_book_appointment",
+  "crm_reschedule_appointment",
+  "crm_confirm_appointment",
+  "crm_cancel_appointment",
+  "crm_set_appointment_outcome",
+  "crm_set_automation_rule_active",
+  "crm_resume_ai_attendance",
+  "crm_request_human_handoff",
+];
+
+describe("nenhuma ferramenta que gera mensagem ao cliente chega ao Operador", () => {
+  it("todas existem no catálogo (nome real, não suposto)", () => {
+    const nomes = new Set(TOOL_CATALOG.map((e) => e.name));
+    expect(GERA_MENSAGEM.filter((n) => !nomes.has(n))).toEqual([]);
+  });
+
+  it("com TODO o catálogo marcado na lista do Operador, nenhuma chega à mão dele", () => {
+    const tudo = TOOL_CATALOG.map((e) => e.name);
+    const mao = maoDoOperador({ operatorToolIds: tudo }).toolIds.filter((n) => !BLOCKED_TOOL_IDS.has(n));
+    expect(mao.filter((n) => GERA_MENSAGEM.includes(n))).toEqual([]);
+    // O resto do catálogo continua à disposição (organizar o CRM).
+    for (const n of ["crm_move_lead_stage", "crm_update_lead", "crm_list_leads", "crm_cancel_followup", "crm_close_human_case"]) {
+      expect(mao).toContain(n);
+    }
+  });
+
+  it("a tela esconde as mesmas do seletor do Operador (FORA_DO_OPERADOR)", () => {
+    for (const n of GERA_MENSAGEM.filter((n) => !BLOCKED_TOOL_IDS.has(n))) expect(FORA_DO_OPERADOR).toContain(n);
   });
 });
