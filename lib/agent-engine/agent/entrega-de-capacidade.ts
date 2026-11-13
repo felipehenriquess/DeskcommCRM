@@ -147,8 +147,17 @@ export function capacidadesEntreguesAoOperador(input: {
  * `crm_preparar_proposta` vai junto na mesma lista: é a primeira metade da
  * mesma decisão (levantar o que perguntar), e o Operador não tem a conversa
  * para perguntar nada.
+ *
+ * `crm_start_conversation_and_send` fala com o cliente, e o Operador nunca fala
+ * com o cliente. Antes, em agente assistido, quem a barrava no turno do Operador
+ * era a guarda de `automatic`. O Operador deixou de exigir `automatic` (OPS-95),
+ * e então a barreira passa a ser a ausência — que vale também no automático.
  */
-export const FORA_DO_OPERADOR: readonly string[] = ['crm_draft_proposal', 'crm_preparar_proposta'];
+export const FORA_DO_OPERADOR: readonly string[] = [
+  'crm_draft_proposal',
+  'crm_preparar_proposta',
+  'crm_start_conversation_and_send',
+];
 
 /**
  * Retorno agendado: o catálogo os marca `atencao` ("agendar não fala com ninguém

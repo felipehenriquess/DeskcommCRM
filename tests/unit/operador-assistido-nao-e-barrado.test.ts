@@ -18,6 +18,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { maoDoOperador } from "@/lib/agent-engine/agent/entrega-de-capacidade";
 import { assertAgentOperationPg, type AgentOperationContext } from "@/lib/ai/agents/operation";
 import { guardServiceTools, setExecutionAgentOperation, withServiceJob } from "@/lib/atendimento/fronteira-server";
 import type { JobRow, Queryable } from "@/lib/agent-engine/queue/queue";
@@ -126,5 +127,15 @@ describe("fiação", () => {
     const bloco = operador.slice(operador.indexOf("setExecutionAgentOperation({"));
     expect(bloco.slice(0, bloco.indexOf("});"))).toContain("exigeModoAutomatico: false");
     expect(fonte("lib/agent-engine/agent/inbound-turn.ts")).not.toContain("exigeModoAutomatico");
+  });
+});
+
+describe("sem exigir automatic, o Operador continua sem como falar com o cliente", () => {
+  it("crm_start_conversation_and_send nunca chega à mão do Operador", () => {
+    // Antes, em agente assistido, era a guarda de `automatic` que barrava esta
+    // ferramenta no turno do Operador. Sem a guarda, a barreira passa a ser a
+    // ausência da ferramenta — que vale também para agente automático.
+    const mao = maoDoOperador({ operatorToolIds: ["crm_start_conversation_and_send", "crm_move_lead_stage"] });
+    expect(mao.toolIds).toEqual(["crm_move_lead_stage"]);
   });
 });
