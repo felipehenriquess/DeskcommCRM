@@ -19,6 +19,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ROTEIRO_SEM_DECLARACAO,
   acrescentarAoRegistro,
+  decisaoDoRegistro,
+  entradaDoRegistro,
   carregarContextoDoOperador,
   classificarDesfecho,
   registrarDesfecho,
@@ -140,8 +142,13 @@ describe("C1/C3 — briefing do turno sem declaração", () => {
   });
 
   it("o roteiro é o B-v2, como veio do Prompts (decisão do Felipe no C5: encerrado só sinaliza)", () => {
-    expect(ROTEIRO_SEM_DECLARACAO).toHaveLength(1610);
     expect(ROTEIRO_SEM_DECLARACAO).toContain("nunca mova nem reabra");
+    // Única mudança sobre o B-v2: o passo 7 (o registro é a resposta final, guardada pelo código).
+    expect(ROTEIRO_SEM_DECLARACAO).toContain(
+      "7. Termine com 1–2 frases: fatos novos e motivo; nunca CPF, documento, senha, dado de saúde ou telefone.",
+    );
+    expect(ROTEIRO_SEM_DECLARACAO).not.toContain("7. Registre, em poucas linhas");
+    expect(ROTEIRO_SEM_DECLARACAO).toContain("6. Card encerrado (ganho ou perdido): nunca mova nem reabra.");
     expect(ROTEIRO_SEM_DECLARACAO).not.toContain("reabra e mova só se");
   });
 
@@ -301,11 +308,36 @@ describe("C5 — a trava no código: o Operador não move negócio encerrado", (
     expect(JSON.stringify(r)).toContain("status_nao_conferido");
   });
 
-  it("as outras ferramentas não são tocadas", async () => {
-    const c = cenario("lost");
+  it.each(["crm_update_lead", "crm_retomar_lead"])("%s em negócio encerrado também é recusado", async (nome) => {
+    const roda = vi.fn(async () => ({ ok: true }));
+    const pool = { query: vi.fn(async () => ({ rows: [{ status: "won" }] })) };
+    const recusas: string[] = [];
+    const tools = travarMovimentoEmEncerrado({ [nome]: { execute: roda } } as never, pool as never, "org-1", recusas) as unknown as Record<
+      string,
+      { execute: (i: unknown, o: unknown) => Promise<unknown> }
+    >;
+    const r = await tools[nome]!.execute({ lead_id: LEAD }, {});
+    expect(roda).not.toHaveBeenCalled();
+    expect(JSON.stringify(r)).toContain("negocio_encerrado");
+    expect(recusas).toEqual([LEAD]);
+  });
+
+  it("crm_update_lead em negócio aberto roda como sempre", async () => {
+    const c = cenario("open");
     await c.tools.crm_update_lead!.execute({ lead_id: LEAD }, {});
     expect(c.outra).toHaveBeenCalledTimes(1);
-    expect(c.pool.query).not.toHaveBeenCalled();
+  });
+
+  it("ferramenta que não mexe em negócio não é tocada", async () => {
+    const ler = vi.fn(async () => ({ ok: true }));
+    const pool = { query: vi.fn() };
+    const tools = travarMovimentoEmEncerrado({ crm_list_leads: { execute: ler } } as never, pool as never, "org-1", []) as unknown as Record<
+      string,
+      { execute: (i: unknown, o: unknown) => Promise<unknown> }
+    >;
+    await tools.crm_list_leads!.execute({}, {});
+    expect(ler).toHaveBeenCalledTimes(1);
+    expect(pool.query).not.toHaveBeenCalled();
   });
 
   it("movimento recusado não conta como ação", () => {
@@ -334,5 +366,28 @@ describe("F2 — o registro do Operador acumula, não substitui", () => {
     expect(corpo).toContain("[2026-11-09]");
     expect(corpo).not.toContain("[2026-11-00]");
     expect(corpo!.startsWith("[")).toBe(true);
+  });
+});
+
+describe("F2 — cabeçalho e entrada do registro", () => {
+  it("a decisão do turno vai para o cabeçalho, em palavras", () => {
+    expect(decisaoDoRegistro({ tipo: "agiu", ferramentas: 3, escritas: 1 })).toBe("mexeu no CRM");
+    expect(decisaoDoRegistro({ tipo: "so_leu", porque: "escrita_recusada", ferramentas: 2 })).toBe("negócio encerrado: só sinalizou");
+    expect(decisaoDoRegistro({ tipo: "so_leu", porque: "so_leitura", ferramentas: 2 })).toBe("não mudou nada");
+    expect(decisaoDoRegistro({ tipo: "nada_a_fazer", porque: "modelo_nao_chamou_ferramenta" })).toBe("não mudou nada");
+  });
+
+  it("com vários negócios, a entrada começa pelo negócio de que trata", () => {
+    const varios: ContextoDoOperador = {
+      mensagens: [],
+      cards: [card("b1", "lost", "7. Não avançou"), card("b2", "open", "3. Entendendo o caso", { ativo: true })],
+      leadAtivo: "b2",
+      semAtivoPorque: null,
+    };
+    expect(entradaDoRegistro(varios, "fato")).toBe('lead_id=b2, etapa "3. Entendendo o caso": fato');
+    expect(entradaDoRegistro({ ...varios, leadAtivo: null, semAtivoPorque: "no_open_lead" }, "fato")).toBe(
+      "2 negócios, nenhum aberto: fato",
+    );
+    expect(entradaDoRegistro({ ...varios, cards: [varios.cards[1]!] }, "fato")).toBe("fato");
   });
 });

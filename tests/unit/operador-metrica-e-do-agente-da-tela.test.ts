@@ -67,7 +67,7 @@ function turno(agente: string, extra: Record<string, unknown> = {}): Linha {
     event_type: "agent.operator_turn",
     created_at: new Date().toISOString(),
     payload: {
-      desfecho: "agiu",
+      desfecho: "nada_a_fazer",
       agent_id: agente,
       ferramentas_chamadas: [] as string[],
       promessas_declaradas: 0,
@@ -165,11 +165,20 @@ describe("a volta do papel Operador é do agente que a tela mostra (invariante 7
   });
 
   it("'se ele parar de agir, alguém vê' — A parado com B trabalhando mostra A parado", async () => {
-    const agiu = { ferramentas_chamadas: ["crm_schedule_followup"] };
+    const agiu = { desfecho: "agiu", ferramentas_chamadas: ["crm_schedule_followup"] };
     const linhas = [turno(AGENTE_A), turno(AGENTE_B, agiu), turno(AGENTE_B, agiu)];
     const m = await medir(linhas, AGENTE_A);
     expect(m.turnos).toBe(1);
     expect(m.agiu, "creditou a A a ação de outro agente").toBe(0);
+  });
+
+  it("OPS-95/P6: 'agiu' é o desfecho gravado — turno que só leu ou teve a escrita recusada não conta", async () => {
+    const soLeu = { desfecho: "so_leu", ferramentas_chamadas: ["crm_get_contact", "crm_list_leads"] };
+    const recusado = { desfecho: "so_leu", ferramentas_chamadas: ["crm_move_lead_stage"] };
+    const agiu = { desfecho: "agiu", ferramentas_chamadas: ["crm_move_lead_stage"] };
+    const m = await medir([turno(AGENTE_A, soLeu), turno(AGENTE_A, recusado), turno(AGENTE_A, agiu)], AGENTE_A);
+    expect(m.turnos).toBe(3);
+    expect(m.agiu).toBe(1);
   });
 
   it("sem `agent_id` a rota segue devolvendo o agregado da organização", async () => {

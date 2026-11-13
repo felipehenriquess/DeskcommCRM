@@ -41,29 +41,29 @@ const log = { warn: vi.fn() };
 describe("guardarRegistroDoOperador", () => {
   it("dois turnos: UMA nota, com as duas entradas, a primeira intacta", async () => {
     const f = await contato();
-    const a = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "cliente sem RG", data: "2026-11-12" }, { budgetTokens: 500 }, log);
-    const b = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "enviou a certidão", data: "2026-11-13" }, { budgetTokens: 500 }, log);
+    const a = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "cliente sem RG", data: "2026-11-12", decisao: "não mudou nada" }, { budgetTokens: 500 }, log);
+    const b = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "enviou a certidão", data: "2026-11-13", decisao: "mexeu no CRM" }, { budgetTokens: 500 }, log);
     expect(a.guardado).toBe(true);
     expect(b.guardado).toBe(true);
 
     const linhas = await notas(f.org, f.contact);
     expect(linhas).toHaveLength(1);
-    expect(linhas[0].headline).toBe("Registro do Operador (atualizado em 2026-11-13)");
+    expect(linhas[0].headline).toBe("Registro do Operador · 2026-11-13 · mexeu no CRM");
     expect(linhas[0].body).toBe("[2026-11-12] cliente sem RG\n[2026-11-13] enviou a certidão");
   });
 
   it("a nota do Conversador não é tocada", async () => {
     const f = await contato();
     await pool.query("insert into lead_notes(organization_id,contact_id,headline,body) values($1,$2,'Prefere contato à tarde','corpo')", [f.org, f.contact]);
-    await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "fato novo", data: "2026-11-13" }, { budgetTokens: 500 }, log);
+    await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "fato novo", data: "2026-11-13", decisao: "não mudou nada" }, { budgetTokens: 500 }, log);
     const linhas = await notas(f.org, f.contact);
-    expect(linhas.map((l) => l.headline).sort()).toEqual(["Prefere contato à tarde", "Registro do Operador (atualizado em 2026-11-13)"]);
+    expect(linhas.map((l) => l.headline).sort()).toEqual(["Prefere contato à tarde", "Registro do Operador · 2026-11-13 · não mudou nada"]);
   });
 
   it("texto vazio não vira nota; índice cheio recusa e avisa, sem apagar nada", async () => {
     const f = await contato();
-    expect((await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "  ", data: "2026-11-13" }, { budgetTokens: 500 }, log)).guardado).toBe(false);
-    const cheio = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "fato", data: "2026-11-13" }, { budgetTokens: 1 }, log);
+    expect((await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "  ", data: "2026-11-13", decisao: "não mudou nada" }, { budgetTokens: 500 }, log)).guardado).toBe(false);
+    const cheio = await guardarRegistroDoOperador(pool, { tenantId: f.org, contactId: f.contact, texto: "fato", data: "2026-11-13", decisao: "não mudou nada" }, { budgetTokens: 1 }, log);
     expect(cheio).toEqual({ guardado: false, porque: "index_budget_exceeded" });
     expect(await notas(f.org, f.contact)).toHaveLength(0);
   });

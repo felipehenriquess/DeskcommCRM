@@ -142,9 +142,10 @@ async function responder(
   try {
     const [turnos, agiu, comPromessa, assumidas, semDono, semFerramenta] = await Promise.all([
       contar((q) => q),
-      // Pelo menos uma ferramenta chamada. O primeiro elemento existir é o teste
-      // mais barato de "array não vazio" que o PostgREST oferece.
-      contar((q) => q.not("payload->ferramentas_chamadas->>0", "is", null)),
+      // O desfecho que o Operador gravou (OPS-95): "agiu" só com escrita que
+      // rodou. Chamar ferramenta não é agir — ler ou ter a escrita recusada
+      // pela trava do negócio encerrado grava "so_leu".
+      contar((q) => q.eq("payload->>desfecho", "agiu")),
       contar((q) => q.not("payload->>promessas_declaradas", "eq", "0")),
       contar((q) => q.not("payload->>promessa_assumida_por", "is", null)),
       contar((q) => q.not("payload->>promessa_sem_dono_porque", "is", null)),

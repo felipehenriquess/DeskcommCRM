@@ -195,8 +195,9 @@ export function renderBriefingDoOperador(
 
 /**
  * O ROTEIRO do turno sem declaração — PONTO ÚNICO do texto. É o roteiro B-v2
- * (Prompts · Kanbro, 13/11/2026; revisado pelo QA), colado como veio: não editar
- * a redação aqui. Decisão de produto (C5): negócio encerrado só é SINALIZADO,
+ * (Prompts · Kanbro, 13/11/2026; revisado pelo QA), colado como veio, com UMA
+ * mudança aprovada: o passo 7 vira "termine com 1–2 frases", porque o registro é
+ * a resposta final e quem o guarda é o código. Não editar a redação aqui. Decisão de produto (C5): negócio encerrado só é SINALIZADO,
  * nunca movido nem reaberto — e isso não depende só deste texto: ver
  * `travarMovimentoEmEncerrado`.
  */
@@ -208,7 +209,7 @@ export const ROTEIRO_SEM_DECLARACAO = `Neste turno ninguém do atendimento autom
 4. Mova um card (crm_move_lead_stage) só quando a conversa mostrar isso com clareza: uma frase do cliente ou da equipe que encaixe na descrição da nova etapa. Não avance por suposição, simpatia ou silêncio.
 5. Na dúvida, não mova. Dúvida é: a conversa não deixa claro qual card ela trata, duas etapas cabem, ou a mudança depende de algo que ninguém disse.
 6. Card encerrado (ganho ou perdido): nunca mova nem reabra. Se a conversa mostrar retomada, apenas registre isso como sinal para a equipe. Card encerrado sem frase na conversa que sustente o encerramento: não mexa; registre para a equipe conferir.
-7. Registre, em poucas linhas: os fatos novos do caso que a conversa trouxe (o que o cliente disse, enviou ou não tem) e o motivo da sua decisão (o que moveu e por quê, com a frase que sustenta, ou por que não moveu). Nunca copie para o registro CPF, número de documento, senha, dado de saúde ou telefone.
+7. Termine com 1–2 frases: fatos novos e motivo; nunca CPF, documento, senha, dado de saúde ou telefone.
 Não fale com o cliente.`;
 
 /**
@@ -428,29 +429,37 @@ type FerramentaComExecute = { execute?: (input: unknown, opcoes: unknown) => unk
 /**
  * Decisão de produto (Felipe, 13/11/2026): o Operador NUNCA move nem reabre
  * negócio ganho ou perdido; só sinaliza. O roteiro diz isso, mas texto é
- * pedido — aqui é regra: `crm_move_lead_stage` em negócio encerrado não chega
- * a rodar, e o modelo recebe o porquê. Vale para todo turno do Operador.
+ * pedido — aqui é regra: `crm_move_lead_stage`, `crm_update_lead` e
+ * `crm_retomar_lead` em negócio encerrado não chegam a rodar, e o modelo recebe
+ * o porquê. Vale para todo turno do Operador.
  *
  * Falha FECHADA: status que não deu para ler também recusa. Cada recusa entra
  * em `recusas` (o `lead_id`), para o desfecho não contar como ação.
  */
+/** As ferramentas do Operador que mexem num negócio pelo `lead_id`, e o que cada uma faria. */
+const QUE_MEXEM_NO_NEGOCIO: Record<string, string> = {
+  crm_move_lead_stage: 'mover',
+  crm_update_lead: 'alterar',
+  crm_retomar_lead: 'reabrir (como negócio novo)',
+};
+
 export function travarMovimentoEmEncerrado<T extends Record<string, unknown>>(
   tools: T,
   pool: Pick<pg.Pool, 'query'>,
   tenantId: string,
   recusas: string[],
 ): T {
-  const mover = tools.crm_move_lead_stage as FerramentaComExecute | undefined;
-  if (mover?.execute === undefined) return tools;
-  const original = mover.execute.bind(mover);
   const recusar = (leadId: string, code: string, message: string) => {
     recusas.push(leadId);
     return { isError: true, error: { code, message } };
   };
-  return {
-    ...tools,
-    crm_move_lead_stage: {
-      ...mover,
+  const travadas: Record<string, unknown> = {};
+  for (const [nome, verbo] of Object.entries(QUE_MEXEM_NO_NEGOCIO)) {
+    const ferramenta = tools[nome] as FerramentaComExecute | undefined;
+    if (ferramenta?.execute === undefined) continue;
+    const original = ferramenta.execute.bind(ferramenta);
+    travadas[nome] = {
+      ...ferramenta,
       execute: async (input: unknown, opcoes: unknown) => {
         const leadId = String((input as { lead_id?: unknown } | null)?.lead_id ?? '');
         let status: string | undefined;
@@ -464,20 +473,21 @@ export function travarMovimentoEmEncerrado<T extends Record<string, unknown>>(
           return recusar(
             leadId,
             'status_nao_conferido',
-            'Não foi possível conferir se este negócio está aberto. Não mova; registre o que viu para a equipe.',
+            `Não foi possível conferir se este negócio está aberto. Não tente ${verbo}; registre o que viu para a equipe.`,
           );
         }
         if (status === 'won' || status === 'lost') {
           return recusar(
             leadId,
             'negocio_encerrado',
-            'Este negócio está encerrado (ganho ou perdido). O Operador não move nem reabre negócio encerrado: registre na sua resposta final o que a conversa mostrou, para a equipe decidir.',
+            `Este negócio está encerrado (ganho ou perdido). O Operador não pode ${verbo} negócio encerrado: registre na sua resposta final o que a conversa mostrou, para a equipe decidir.`,
           );
         }
         return original(input, opcoes);
       },
-    },
-  };
+    };
+  }
+  return { ...tools, ...travadas };
 }
 
 // ─── F2 — o registro do Operador acumula ────────────────────────────────────
@@ -486,6 +496,22 @@ const HEADLINE_DO_REGISTRO = 'Registro do Operador';
 /** Teto do corpo de uma nota (`saveLeadNoteInputSchema`) e de uma entrada. */
 const MAX_CORPO_DO_REGISTRO = 4000;
 const MAX_ENTRADA_DO_REGISTRO = 1200;
+
+/** A decisão do turno, em palavras, para o cabeçalho do registro. */
+export function decisaoDoRegistro(desfecho: DesfechoDoOperador): string {
+  if (desfecho.tipo === 'agiu') return 'mexeu no CRM';
+  if (desfecho.tipo === 'so_leu' && desfecho.porque === 'escrita_recusada') return 'negócio encerrado: só sinalizou';
+  return 'não mudou nada';
+}
+
+/** Com mais de um negócio, a entrada começa pelo negócio de que trata. */
+export function entradaDoRegistro(contexto: ContextoDoOperador, texto: string): string {
+  if (contexto.cards.length <= 1) return texto;
+  const ativo = contexto.cards.find((c) => c.id === contexto.leadAtivo);
+  if (ativo !== undefined) return `lead_id=${ativo.id}, etapa "${ativo.etapa ?? 'sem etapa'}": ${texto}`;
+  const porque = contexto.semAtivoPorque === 'ambiguous_open_leads' ? 'mais de um aberto' : 'nenhum aberto';
+  return `${contexto.cards.length} negócios, ${porque}: ${texto}`;
+}
 
 /**
  * A entrada nova vai para o FIM, com data; as anteriores ficam. No teto do
@@ -510,7 +536,7 @@ export function acrescentarAoRegistro(anterior: string | null, data: string, tex
  */
 export async function guardarRegistroDoOperador(
   pool: Pick<pg.Pool, 'query'>,
-  entrada: { tenantId: string; contactId: string; texto: string; data: string },
+  entrada: { tenantId: string; contactId: string; texto: string; data: string; decisao: string },
   cfg: { budgetTokens: number },
   log: Pick<Logger, 'warn'>,
 ): Promise<{ guardado: true; noteId: string } | { guardado: false; porque: string }> {
@@ -528,7 +554,7 @@ export async function guardarRegistroDoOperador(
       { tenantId: entrada.tenantId, leadId: entrada.contactId },
       cfg,
       {
-        headline: `${HEADLINE_DO_REGISTRO} (atualizado em ${entrada.data})`,
+        headline: `${HEADLINE_DO_REGISTRO} · ${entrada.data} · ${entrada.decisao}`,
         body: acrescentarAoRegistro(antiga?.body ?? null, entrada.data, entrada.texto),
         ...(antiga !== undefined ? { supersedes: [antiga.id] } : {}),
       },
@@ -1012,6 +1038,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     }
 
     const ferramentasChamadas = nomesDasFerramentasChamadas(saida);
+    const desfecho = classificarDesfecho(ferramentasChamadas, movimentosRecusados.length);
     // F2: no turno sem declaração, a resposta final É o registro (passo 7 do roteiro).
     const registro =
       contexto !== undefined && saida !== null
@@ -1020,7 +1047,8 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
             {
               tenantId,
               contactId: leadId,
-              texto: String(saida.result.text ?? ''),
+              texto: String(saida.result.text ?? '').trim() === '' ? '' : entradaDoRegistro(contexto, String(saida.result.text)),
+              decisao: decisaoDoRegistro(desfecho),
               data: new Intl.DateTimeFormat('en-CA', { timeZone: fusoDoOperador }).format(agora),
             },
             { budgetTokens: deps.knobs?.notesIndexMaxTokens ?? 500 },
@@ -1036,7 +1064,7 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
         originJobId: originJobId,
         conversationId: payload.conversation_id,
         agentId: payload.agent_id,
-        desfecho: classificarDesfecho(ferramentasChamadas, movimentosRecusados.length),
+        desfecho,
         promessasDeclaradas: promessas.length,
         dono: organizaComHumano ? null : await apurarComRetorno(pool, tenantId, leadId, promessas.length, {
           ferramentasChamadas,
