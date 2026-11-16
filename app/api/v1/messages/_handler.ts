@@ -105,6 +105,7 @@ import { nomesDosAtendentes } from "@/lib/users/nome-do-atendente";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enderecoDaUltimaRecebida } from "@/lib/channels/endereco-da-ultima-recebida";
 import type { Message } from "@/lib/types/messaging";
+import { enfileirarOperadorAposEnvioHumano } from "./enfileirar-operador-envio-humano";
 
 type SB = SupabaseClient;
 
@@ -2142,6 +2143,18 @@ export async function sendMessageHandler(
           message_id: message.id,
         });
     });
+
+  // K4 (F3): a equipe respondeu pela tela (ou em nome de uma pessoa) → acorda o Operador.
+  // Sem `await`: o helper nunca lança e o envio não espera o Operador.
+  void enfileirarOperadorAposEnvioHumano({
+    organizationId: c.organization_id,
+    channelSessionId: c.channel_session_id,
+    contactId: c.contact_id,
+    conversationId: c.id,
+    messageId: message.id,
+    ator: ctx.actor,
+    emNomeDeUmaPessoa: Boolean(ctx.onBehalfOf),
+  });
 
   return message;
 }
