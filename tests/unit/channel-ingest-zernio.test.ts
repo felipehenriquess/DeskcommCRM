@@ -136,6 +136,22 @@ import { resolveZernioCreds } from "@/lib/channels/zernio/credentials";
 import { ingestZernioInbound, waIdentityFrom } from "@/lib/channels/zernio/ingest";
 import { verifyZernioSignature } from "@/lib/channels/zernio/webhook";
 import { acceptsInboundWebhook, handleInboundWebhook } from "@/lib/channels/inbound";
+import { parseSocialMessage } from "@/lib/channels/social/parser";
+import { enfileirarOperadorPelaFalaHumana } from "@/lib/agent-engine/agent/operador-com-espera";
+import { loadConversationAgentConfig } from "@/lib/agent-engine/agent/agent-config";
+
+// K4 (F2): a fala humana pelo Zernio acorda o Operador. Mockado: o teste prova
+// QUE a ingestão chama, com o agente e a conversa certos. O enfileiramento em si
+// tem testes próprios (operador-com-espera) e o Postgres real fica nas invariantes.
+vi.mock("@/lib/agent-engine/agent/operador-com-espera", () => ({
+  enfileirarOperadorPelaFalaHumana: vi.fn(async () => ({ enfileirado: true, deduped: false })),
+}));
+vi.mock("@/lib/agent-engine/agent/agent-config", () => ({
+  loadConversationAgentConfig: vi.fn(async () => null),
+}));
+vi.mock("@/lib/agent-engine/db/request-pool", () => ({
+  getRequestPool: () => ({}),
+}));
 
 const evento = (msg: Record<string, unknown> = {}) => ({
   id: "evt_1",
@@ -799,5 +815,67 @@ describe("o carimbo da conversa — o elo que faltava", () => {
     });
     const carimbo = ops.find((o) => o.op === "fn_mark_conversation_message");
     expect(carimbo?.payload).toMatchObject({ p_direction: "outbound" });
+  });
+});
+
+describe("fala humana de saída acorda o Operador (K4, F2)", () => {
+  const CHAVE_LIGADA = { agentId: "agent-1", operatorEnabled: true, organizarComAtendimentoHumano: true };
+  const SAIDA = {
+    ...evento({ direction: "outgoing" }),
+    event: "message.sent",
+    conversation: { participantId: "595991733685", participantName: "Cliente" },
+  };
+
+  beforeEach(() => {
+    vi.mocked(enfileirarOperadorPelaFalaHumana).mockClear();
+    vi.mocked(loadConversationAgentConfig).mockReset();
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue(null as never);
+  });
+
+  it("saída de conversa nova, com a chave ligada: enfileira o Operador do agente", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue(CHAVE_LIGADA as never);
+    const r = await ingestZernioInbound(admin, { ...ENTRADA, payload: SAIDA });
+    expect(r.status).toBe("ingested");
+    expect(enfileirarOperadorPelaFalaHumana).toHaveBeenCalledTimes(1);
+    expect(enfileirarOperadorPelaFalaHumana).toHaveBeenCalledWith(
+      expect.anything(),
+      "org-1",
+      expect.objectContaining({ agentId: "agent-1", messageId: "msg-1" }),
+    );
+  });
+
+  it("saída de thread já conhecida pela rede social: enfileira na conversa existente", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue(CHAVE_LIGADA as never);
+    conversaExistente = { id: "conv-existente", contact_id: "contact-1" };
+    const payload = {
+      ...SAIDA,
+      account: { id: "acc_1", platform: "instagram" },
+      // `sender` do evento padrão não tem `id`; o schema social exige (ou nenhum).
+      message: { ...SAIDA.message, platform: "instagram", sender: undefined },
+    };
+    const socialMessage = parseSocialMessage(payload, "acc_1", "instagram") ?? undefined;
+    expect(socialMessage).toBeDefined();
+    const r = await ingestZernioInbound(admin, { ...ENTRADA, payload, socialMessage });
+    expect(r.status).toBe("ingested");
+    expect(enfileirarOperadorPelaFalaHumana).toHaveBeenCalledWith(
+      expect.anything(),
+      "org-1",
+      expect.objectContaining({ conversationId: "conv-existente" }),
+    );
+  });
+
+  it("chave desligada: a fala da equipe pausa a IA e não acorda o Operador", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue({
+      ...CHAVE_LIGADA,
+      organizarComAtendimentoHumano: false,
+    } as never);
+    await ingestZernioInbound(admin, { ...ENTRADA, payload: SAIDA });
+    expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
+  });
+
+  it("mensagem do cliente (entrada) não passa por este caminho", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue(CHAVE_LIGADA as never);
+    await ingestZernioInbound(admin, { ...ENTRADA, payload: evento() });
+    expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
   });
 });

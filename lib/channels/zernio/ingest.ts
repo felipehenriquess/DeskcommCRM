@@ -52,6 +52,9 @@ import {
   metadataDoEco,
   type EcoDaTransmissao,
 } from "@/lib/campanhas/transmissao";
+import { enfileirarOperadorPelaFalaHumana } from "@/lib/agent-engine/agent/operador-com-espera";
+import { loadConversationAgentConfig } from "@/lib/agent-engine/agent/agent-config";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { consumirRespostaDoSuporteNoWhatsApp } from "@/lib/escalacao/resposta-whatsapp-ao-caso";
 
 import { aplicarEfeitosPosEntrada } from "../pos-entrada";
@@ -309,6 +312,13 @@ export async function ingestZernioInbound(
             return avisarPausaNaoGravada(falha);
           },
         });
+        await enfileirarOperadorDaFalaHumanaZernio(
+          input.organizationId,
+          input.channelSessionId,
+          existente.contact_id,
+          existente.id,
+          inseridaNaExistente,
+        );
       }
     }
     if (inseridaNaExistente === "duplicate") {
@@ -414,6 +424,13 @@ export async function ingestZernioInbound(
         return avisarPausaNaoGravada(falha);
       },
     });
+    await enfileirarOperadorDaFalaHumanaZernio(
+      input.organizationId,
+      input.channelSessionId,
+      contactId,
+      conversationId,
+      inserted,
+    );
   }
 
   return {
@@ -1284,6 +1301,50 @@ async function carimbarHoraDoDesfecho(
         erro: error.message,
       });
     }
+  }
+}
+
+/**
+ * K4 (F2): a fala HUMANA de saída pelo Zernio (Instagram/Facebook) acorda o Operador,
+ * como a fala do celular no WhatsApp (`lib/waha/ingest.ts`). SÓ com o agente da conversa
+ * com `operatorEnabled` e `organizarComAtendimentoHumano` ligados (padrão desligado: sem a
+ * chave, nada muda). Com a chave, `enfileirarOperadorPelaFalaHumana` aplica a espera de 60 s.
+ * O Operador não tem `send_message`: isto NUNCA envia mensagem ao cliente. Nunca lança:
+ * falhar aqui não pode derrubar a ingestão do webhook.
+ */
+async function enfileirarOperadorDaFalaHumanaZernio(
+  organizationId: string,
+  channelSessionId: string,
+  contactId: string,
+  conversationId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    const pool = getRequestPool();
+    const agentConfig = await loadConversationAgentConfig(
+      pool,
+      organizationId,
+      conversationId,
+      channelSessionId,
+    );
+    if (
+      agentConfig === null ||
+      !agentConfig.operatorEnabled ||
+      agentConfig.organizarComAtendimentoHumano !== true
+    )
+      return;
+    await enfileirarOperadorPelaFalaHumana(pool, organizationId, {
+      contactId,
+      conversationId,
+      messageId,
+      agentId: agentConfig.agentId,
+    });
+  } catch (err) {
+    logger.warn("[zernio] operador não enfileirado (a ingestão segue)", {
+      organization_id: organizationId,
+      conversation_id: conversationId,
+      erro: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+    });
   }
 }
 
