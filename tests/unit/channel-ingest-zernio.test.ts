@@ -873,6 +873,15 @@ describe("fala humana de saída acorda o Operador (K4, F2)", () => {
     expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
   });
 
+  it("agente sem o papel do Operador ligado (operatorEnabled=false), mesmo com a chave: não enfileira", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue({
+      ...CHAVE_LIGADA,
+      operatorEnabled: false,
+    } as never);
+    await ingestZernioInbound(admin, { ...ENTRADA, payload: SAIDA });
+    expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
+  });
+
   it("mensagem do cliente (entrada) não passa por este caminho", async () => {
     vi.mocked(loadConversationAgentConfig).mockResolvedValue(CHAVE_LIGADA as never);
     await ingestZernioInbound(admin, { ...ENTRADA, payload: evento() });

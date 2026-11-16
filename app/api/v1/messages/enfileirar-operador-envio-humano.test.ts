@@ -54,6 +54,15 @@ describe("envio humano pelo Inbox acorda o Operador (K4, F3)", () => {
     expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
   });
 
+  it("agente sem o papel do Operador ligado (operatorEnabled=false), mesmo com a chave: não enfileira", async () => {
+    vi.mocked(loadConversationAgentConfig).mockResolvedValue({
+      ...CHAVE_LIGADA,
+      operatorEnabled: false,
+    } as never);
+    await enfileirarOperadorAposEnvioHumano({ ...BASE, ator: { type: "user" }, emNomeDeUmaPessoa: false });
+    expect(enfileirarOperadorPelaFalaHumana).not.toHaveBeenCalled();
+  });
+
   it("token de automação/integração (sem pessoa em nome): não enfileira, mesmo com a chave ligada", async () => {
     vi.mocked(loadConversationAgentConfig).mockResolvedValue(CHAVE_LIGADA as never);
     await enfileirarOperadorAposEnvioHumano({ ...BASE, ator: { type: "api_token" }, emNomeDeUmaPessoa: false });
