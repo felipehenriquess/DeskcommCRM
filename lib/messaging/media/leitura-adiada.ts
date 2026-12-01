@@ -123,6 +123,9 @@ export const LEITORES_DA_DESCRICAO: Record<string, string> = {
   "lib/agent-engine/agent/followup-turn.ts": "agente que vê imagens",
   "lib/agent-engine/agent/conversa-do-caso/leitura.ts": "agente que vê imagens | caso aberto sem agente no ar",
   "lib/agent-engine/agent/inbound-turn.ts": "agente que vê imagens",
+  // O Operador lê a transcrição/descrição no contexto do turno (OPS-95, QA): só roda
+  // com agente publicado, então o mesmo componente cobre.
+  "lib/agent-engine/agent/operator-turn.ts": "agente que vê imagens",
   "lib/agent-engine/agent/palavra-chave-do-gatilho.ts": "agente que vê imagens",
   "lib/agent-engine/agent/resolve-turn-agent.ts": "agente que vê imagens",
   "lib/agent-engine/edge/crm/get-lead-context.ts": "agente que vê imagens | inscrição sem agente",

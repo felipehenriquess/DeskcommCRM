@@ -662,7 +662,7 @@
         {
           "nome": "versionPatchSchema",
           "origem": "@/lib/ai/agents/validation",
-          "hash": "4d1d5bc771d49858"
+          "hash": "5d8c3c095b45215a"
         }
       ],
       "resposta": []
