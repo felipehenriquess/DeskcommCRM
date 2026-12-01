@@ -34,6 +34,7 @@ vi.mock('@/lib/atendimento/fronteira-server', () => ({
 
 import { createOperatorTurnHandler } from '@/lib/agent-engine/agent/operator-turn';
 import type { InboundTurnDeps } from '@/lib/agent-engine/agent/inbound-turn';
+import { FORA_DO_OPERADOR } from '@/lib/agent-engine/agent/entrega-de-capacidade';
 
 const ids = {
   org: '22000000-0000-4000-8000-000000000001', contact: '22000000-0000-4000-8000-000000000002',
@@ -154,14 +155,14 @@ describe('controles — o que continua barrando', () => {
     expect(desfechoGravado(p)).toMatchObject({ desfecho: 'pulado', porque: 'handoff_humano' });
   });
 
-  it('agente AUTOMÁTICO com a mesma lista: as ferramentas de saída continuam na mão', async () => {
+  it('agente AUTOMÁTICO com a mesma lista: só sai da mão o que é FORA_DO_OPERADOR (OPS-95); o resto das saídas continua', async () => {
     mocks.byId.mockResolvedValue(
       agente({ operationMode: 'automatic', operatorToolIds: [...FERRAMENTAS, ...DE_SAIDA] }),
     );
     await rodar(pool());
 
     const mao = mocks.mcp.mock.calls[0]![2] as { toolIds: string[] };
-    expect(mao.toolIds).toEqual([...FERRAMENTAS, ...DE_SAIDA]);
+    expect(mao.toolIds).toEqual([...FERRAMENTAS, ...DE_SAIDA].filter((t) => !FORA_DO_OPERADOR.includes(t)));
     expect(mocks.mcp.mock.calls[0]![4]).toMatchObject({ remotasSoLeitura: false });
   });
 

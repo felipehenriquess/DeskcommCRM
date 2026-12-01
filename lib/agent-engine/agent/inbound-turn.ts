@@ -2142,7 +2142,8 @@ export async function enfileirarOperadorNoHandoff(
       ...(enfileirado ? { deduped } : { porque: 'ja_ha_operator_turn_pendente' }),
     });
   } catch (err) {
-    log.error('turno do operador NÃO foi enfileirado (handoff; o turno segue)', {
+    log.error('operador silencioso NÃO foi enfileirado (handoff; o turno segue)', {
+      origem: 'handoff',
       error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
     });
   }

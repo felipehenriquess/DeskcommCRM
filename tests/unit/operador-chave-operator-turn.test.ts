@@ -43,7 +43,7 @@ const job = {
 const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 const deps = { log, llmCfg: {}, crmCfg: {}, knobs: {} } as unknown as InboundTurnDeps;
 
-const FERRAMENTAS = ['crm_move_lead_stage', 'crm_update_lead', 'crm_manage_tags', 'crm_save_lead_note'];
+const FERRAMENTAS = ['crm_move_lead_stage', 'crm_update_lead', 'crm_manage_tags'];
 const agente = (extra: Partial<PublishedAgentConfig> = {}): PublishedAgentConfig =>
   ({
     agentId: ids.agent, versionId: 'v1', operationRevision: null, operationMode: 'assisted', pausedAt: null,

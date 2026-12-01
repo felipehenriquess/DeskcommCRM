@@ -195,7 +195,9 @@ describe("replay de apresentacao persistida antes da classificacao", () => {
 
     await run();
 
-    expect(mocks.loadConversationAgent).not.toHaveBeenCalled();
+    // A ÚNICA leitura permitida: a do Operador (chave `organizar_com_atendimento_humano`,
+    // `enfileirarOperadorNoHandoff`) — config do agente, sem roteador, replay nem modelo.
+    expect(mocks.loadConversationAgent).toHaveBeenCalledTimes(1);
     expect(mocks.resume).not.toHaveBeenCalled();
     expect(mocks.resolveConversation).not.toHaveBeenCalled();
     expect(mocks.runModel).not.toHaveBeenCalled();
