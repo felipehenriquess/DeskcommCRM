@@ -105,8 +105,18 @@ function banco(opcoes: {
   roteadores?: Linha[];
   membros?: Linha[];
 }): Tabelas {
+  // O gate lê a versão VIGENTE em `ai_agents.published_version_id` (agente sem pausa e
+  // sem arquivamento): cada versão do caso ganha o `id` e a linha de `ai_agents` que aponta para ela.
+  const versoes = opcoes.versoes.map((v, i) => ({ id: `ver-${i}`, ...v }));
   return {
-    ai_agent_versions: opcoes.versoes,
+    ai_agents: versoes.map((v) => ({
+      id: v.agent_id,
+      organization_id: v.organization_id,
+      published_version_id: v.id,
+      paused_at: null,
+      archived_at: null,
+    })),
+    ai_agent_versions: versoes,
     ai_routers: opcoes.roteadores ?? [],
     ai_router_members: opcoes.membros ?? [],
   };
@@ -249,11 +259,13 @@ describe("#3928 — o lado oposto continua barrado", () => {
 
 describe("#3928 — organização vizinha nunca entra na lista", () => {
   it("roteador de outra organização no MESMO número não empresta o canal", async () => {
-    const db = gateDe({
-      ai_agent_versions: [versaoDoEspecialista(null)],
-      ai_routers: [{ ...roteadorAtivoNo(CANAL_VIZINHO), organization_id: ORG_VIZINHA }],
-      ai_router_members: [{ ...membroDoRoteador(ESPECIALISTA), organization_id: ORG_VIZINHA }],
-    });
+    const db = gateDe(
+      banco({
+        versoes: [versaoDoEspecialista(null)],
+        roteadores: [{ ...roteadorAtivoNo(CANAL_VIZINHO), organization_id: ORG_VIZINHA }],
+        membros: [{ ...membroDoRoteador(ESPECIALISTA), organization_id: ORG_VIZINHA }],
+      }),
+    );
 
     await expect(decidirAgenteDoEnrollmentAutomatico(db, ORG, POINTER, true, CANAL_VIZINHO)).resolves.toEqual({
       agentId: null,
@@ -261,7 +273,7 @@ describe("#3928 — organização vizinha nunca entra na lista", () => {
     });
   });
 
-  it("toda leitura nova leva `organization_id` — version, roteador e membro", async () => {
+  it("toda leitura nova leva `organization_id` — agente, version, roteador e membro", async () => {
     const { admin, consultas } = adminDeMentira(
       banco({
         versoes: [versaoDoEspecialista(null)],
@@ -272,8 +284,8 @@ describe("#3928 — organização vizinha nunca entra na lista", () => {
     await createSupabaseFollowupGateDb(admin).loadEnabledPublishedFollowupAgents(ORG);
 
     const porTabela = new Map(consultas.map((c) => [c.tabela, c]));
-    expect([...porTabela.keys()].sort()).toEqual(["ai_agent_versions", "ai_router_members", "ai_routers"]);
-    for (const tabela of ["ai_agent_versions", "ai_routers", "ai_router_members"] as const) {
+    expect([...porTabela.keys()].sort()).toEqual(["ai_agent_versions", "ai_agents", "ai_router_members", "ai_routers"]);
+    for (const tabela of ["ai_agent_versions", "ai_agents", "ai_routers", "ai_router_members"] as const) {
       const filtros = new Map(porTabela.get(tabela)?.filtros ?? []);
       expect(filtros.get("organization_id"), `${tabela} sem organization_id`).toBe(ORG);
     }

@@ -367,7 +367,7 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
 
       const { data, error } = await admin
         .from("ai_agent_versions")
-        .select("agent_id, followup, channel_session_id, followup_envia_no_assistido")
+        .select("id, agent_id, followup, channel_session_id, followup_envia_no_assistido")
         .eq("organization_id", orgId)
         .eq("status", "published")
         .in("id", [...vigentePorAgente.values()]);
@@ -382,11 +382,14 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
       // desconhecido" e tirava o agente de qualquer decisão com canal).
       const canais = new Map<string, string[]>();
       for (const row of (data ?? []) as Array<{
+        id: string;
         agent_id: string;
         followup: FollowupColumnShape | null;
         channel_session_id: string | null;
         followup_envia_no_assistido?: boolean | null;
       }>) {
+        // Só a versão VIGENTE de agente ativo — a regra vale para qualquer linha que chegue.
+        if (vigentePorAgente.get(row.agent_id) !== row.id) continue;
         const f = row.followup;
         if (!f || f.enabled !== true || !Array.isArray(f.flow_pointer_ids)) continue;
         if (typeof row.channel_session_id === "string" && row.channel_session_id.length > 0) {

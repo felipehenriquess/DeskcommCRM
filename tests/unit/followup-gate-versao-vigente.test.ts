@@ -48,7 +48,7 @@ describe("(6) leitor do gate: só a versão vigente de agente ativo", () => {
     );
 
     const agentes = await db.loadEnabledPublishedFollowupAgents("org");
-    expect(agentes).toEqual([{ agentId: "ativo", pointerIds: [POINTER], enviaNoAssistido: true }]);
+    expect(agentes).toEqual([{ agentId: "ativo", pointerIds: [POINTER], channelSessionIds: [], enviaNoAssistido: true }]);
   });
 });
 
@@ -86,7 +86,7 @@ describe("(5) a varredura de silêncio diante do gate", () => {
 
   it("o pointer armado por agente COM a flag pede a leitura liberando a allowlist", async () => {
     const leitura = await varrer({
-      loadEnabledPublishedFollowupAgents: async () => [{ agentId: "A", pointerIds: [POINTER], enviaNoAssistido: true }],
+      loadEnabledPublishedFollowupAgents: async () => [{ agentId: "A", pointerIds: [POINTER], channelSessionIds: [], enviaNoAssistido: true }],
     });
     expect(leitura).toHaveBeenCalledTimes(1);
     expect(leitura.mock.calls[0]?.[4]).toEqual({ liberaAllowlist: true });
