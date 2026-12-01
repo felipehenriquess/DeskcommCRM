@@ -341,6 +341,7 @@ export interface Registro {
     conversations: Linha[];
     followup_flow_pointers: Linha[];
     followup_flow_versions: Linha[];
+    ai_agents: Linha[];
     ai_agent_versions: Linha[];
     organizations: Linha[];
     ouvidoria_manifestacoes: Linha[];
@@ -415,7 +416,17 @@ export function makeDb(opts: DbOpts = {}): Registro {
       conversations: [...(opts.conversations ?? []), ...(opts.conversas ?? [])] as Linha[],
       followup_flow_pointers: (opts.pointers ?? []) as Linha[],
       followup_flow_versions: (opts.flowVersions ?? []) as Linha[],
-      ai_agent_versions: (opts.agentVersions ?? []) as Linha[],
+      // O gate do follow-up lê a versão VIGENTE em `ai_agents.published_version_id`
+      // (agente sem pausa e sem arquivamento): cada versão do caso ganha `id` e a linha
+      // de `ai_agents` que aponta para ela.
+      ai_agents: (opts.agentVersions ?? []).map((v, i) => ({
+        id: v.agent_id,
+        organization_id: v.organization_id,
+        published_version_id: v.id ?? `agver-${i}`,
+        paused_at: null,
+        archived_at: null,
+      })) as Linha[],
+      ai_agent_versions: (opts.agentVersions ?? []).map((v, i) => ({ id: `agver-${i}`, ...v })) as Linha[],
       // O `settings` jsonb por organização (#3611): a leitura da ativação da
       // ouvidoria é `.from("organizations").select("settings").eq("id", org)`.
       organizations: [

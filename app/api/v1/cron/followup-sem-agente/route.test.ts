@@ -68,6 +68,23 @@ function admin(opts: {
           }),
         };
       }
+      if (tabela === "ai_agents") {
+        // O gate lê a versão VIGENTE aqui (`published_version_id`, sem pausa e sem arquivamento).
+        const c: Record<string, unknown> = {
+          eq: (col: string, val: unknown) => {
+            if (col === "organization_id") c.__org = val;
+            return c;
+          },
+          then: (r: (v: unknown) => unknown) =>
+            Promise.resolve({
+              data: followupPorOrg[c.__org as string]
+                ? [{ id: AGENTE, published_version_id: "ver-vigente", paused_at: null, archived_at: null }]
+                : [],
+              error: null,
+            }).then(r),
+        };
+        return { select: () => c };
+      }
       if (tabela === "ai_agent_versions") {
         const c: Record<string, unknown> = {
           eq: (col: string, val: unknown) => {
@@ -76,10 +93,11 @@ function admin(opts: {
             }
             return c;
           },
+          in: () => c,
           then: (r: (v: unknown) => unknown) => {
             const followup = followupPorOrg[c.__org as string];
             return Promise.resolve({
-              data: followup ? [{ agent_id: AGENTE, followup }] : [],
+              data: followup ? [{ id: "ver-vigente", agent_id: AGENTE, followup }] : [],
               error: null,
             }).then(r);
           },

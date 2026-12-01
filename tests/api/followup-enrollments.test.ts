@@ -88,6 +88,7 @@ function makeDb(
           const pointer = tables.followup_flow_pointers?.find((p) => p.id === row.pointer_id);
           return (pointer?.surface ?? "followup") === v;
         }
+        if (k.endsWith(".in")) return (v as unknown[]).includes(row[k.slice(0, -3)]);
         return row[k] === v;
       });
     }
@@ -144,6 +145,11 @@ function makeDb(
       },
       eq(col: string, val: unknown) {
         filters.push([col, val]);
+        return b;
+      },
+      // O gate lê as versões vigentes por `.in("id", [...])`.
+      in(col: string, vals: unknown[]) {
+        filters.push([`${col}.in`, vals]);
         return b;
       },
       order(col: string, opts?: { ascending?: boolean }) {
@@ -386,13 +392,18 @@ describe("POST /api/v1/ai/followups/enrollments", () => {
   it("sem agent_id no body → resolve do pointer (agente publicado que o arma) e pina", async () => {
     const agentVersions = [
       {
+        id: "ver-vigente",
         agent_id: AGENT_ID,
         organization_id: ORG_ID,
         status: "published",
         followup: { enabled: true, flow_pointer_ids: [POINTER_ID] },
       },
     ];
-    const db = makeDb([activePointer()], [version()], [contact()], [], [{ id: AGENT_ID, organization_id: ORG_ID }], agentVersions);
+    // O gate lê a versão VIGENTE em `ai_agents.published_version_id` (sem pausa, sem arquivamento).
+    const agents = [
+      { id: AGENT_ID, organization_id: ORG_ID, published_version_id: "ver-vigente", paused_at: null, archived_at: null },
+    ];
+    const db = makeDb([activePointer()], [version()], [contact()], [], agents, agentVersions);
     session("manager", db);
     const { POST } = await import("@/app/api/v1/ai/followups/enrollments/route");
     const res = await POST(req("POST", { pointer_id: POINTER_ID, contact_id: CONTACT_ID }));

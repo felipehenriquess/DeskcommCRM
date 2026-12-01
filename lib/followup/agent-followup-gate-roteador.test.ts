@@ -107,7 +107,7 @@ function banco(opcoes: {
 }): Tabelas {
   // O gate lê a versão VIGENTE em `ai_agents.published_version_id` (agente sem pausa e
   // sem arquivamento): cada versão do caso ganha o `id` e a linha de `ai_agents` que aponta para ela.
-  const versoes = opcoes.versoes.map((v, i) => ({ id: `ver-${i}`, ...v }));
+  const versoes: Linha[] = opcoes.versoes.map((v, i) => ({ id: `ver-${i}`, ...v }));
   return {
     ai_agents: versoes.map((v) => ({
       id: v.agent_id,

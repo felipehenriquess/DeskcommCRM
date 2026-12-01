@@ -242,6 +242,8 @@ describe("GET /api/v1/pipelines/[id]/stages — fluxos armados por etapa (#3603)
           trigger_config: { kind: "stage_change", params: { stage_id: ETAPA_B } },
         }),
       ],
+      // Sem agente vigente o gate nem lê `ai_agent_versions`: a medição precisa de um.
+      agentVersions: [agente([FLUXO_A])],
     });
 
     await etapasDaLinhaDeResposta();
