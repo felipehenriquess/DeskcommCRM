@@ -363,26 +363,14 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
       }>) {
         if (a.published_version_id && !a.paused_at && !a.archived_at) vigentePorAgente.set(a.id, a.published_version_id);
       }
-      // Sem linha de `ai_agents` que diga a versão vigente (leitura vazia, ou sem a
-      // coluna `published_version_id`), vale a leitura de antes (upstream): versões
-      // publicadas, sem o filtro da vigente, e a flag desligada.
-      const semLeituraDeAgentes = ((agentes ?? []) as Array<{ published_version_id?: unknown }>).every(
-        (a) => a.published_version_id === undefined,
-      );
-      if (!semLeituraDeAgentes && vigentePorAgente.size === 0) return [];
+      if (vigentePorAgente.size === 0) return [];
 
-      const consulta = admin
+      const { data, error } = await admin
         .from("ai_agent_versions")
-        .select(
-          semLeituraDeAgentes
-            ? "agent_id, followup, channel_session_id"
-            : "id, agent_id, followup, channel_session_id, followup_envia_no_assistido",
-        )
+        .select("agent_id, followup, channel_session_id, followup_envia_no_assistido")
         .eq("organization_id", orgId)
-        .eq("status", "published");
-      const { data, error } = semLeituraDeAgentes
-        ? await consulta
-        : await consulta.in("id", [...vigentePorAgente.values()]);
+        .eq("status", "published")
+        .in("id", [...vigentePorAgente.values()]);
       if (error) throw new Error(`followup_gate_query_failed: ${error.message}`);
 
       // Um agente tem no máximo 1 versão publicada; ainda assim agrego por
@@ -398,10 +386,7 @@ export function createSupabaseFollowupGateDb(admin: SupabaseClient): FollowupGat
         followup: FollowupColumnShape | null;
         channel_session_id: string | null;
         followup_envia_no_assistido?: boolean | null;
-        id?: string;
       }>) {
-        // Só a versão VIGENTE de agente ativo — mesma régua do filtro da consulta.
-        if (!semLeituraDeAgentes && row.id !== undefined && vigentePorAgente.get(row.agent_id) !== row.id) continue;
         const f = row.followup;
         if (!f || f.enabled !== true || !Array.isArray(f.flow_pointer_ids)) continue;
         if (typeof row.channel_session_id === "string" && row.channel_session_id.length > 0) {

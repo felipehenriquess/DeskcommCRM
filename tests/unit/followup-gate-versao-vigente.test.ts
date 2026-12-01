@@ -48,7 +48,7 @@ describe("(6) leitor do gate: só a versão vigente de agente ativo", () => {
     );
 
     const agentes = await db.loadEnabledPublishedFollowupAgents("org");
-    expect(agentes).toEqual([{ agentId: "ativo", pointerIds: [POINTER], channelSessionIds: [], enviaNoAssistido: true }]);
+    expect(agentes).toEqual([{ agentId: "ativo", pointerIds: [POINTER], enviaNoAssistido: true }]);
   });
 });
 
