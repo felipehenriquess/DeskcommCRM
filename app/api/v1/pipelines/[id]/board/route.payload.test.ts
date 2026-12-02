@@ -31,7 +31,7 @@ vi.mock("@/lib/auth/server", () => ({
   })),
 }));
 
-import { ORG_ID, PIPE, funilRow, makeDb, negocio } from "@/tests/helpers/stages-db-double";
+import { ORG_ID, PIPE, etapa, funilRow, makeDb, negocio } from "@/tests/helpers/stages-db-double";
 
 const ETAPA = "e2";
 const OUTRA_ORG = "99999999-9999-4999-8999-999999999999";
@@ -88,7 +88,7 @@ const NEGOCIO = negocio("l-1", ETAPA, {
 function montar(leads = [NEGOCIO], conversas = [CONVERSA, CONVERSA_DE_FORA]) {
   return makeDb({
     pipelines: [funilRow({ id: PIPE, name: "Pedidos", settings: {} })],
-    stages: [],
+    stages: [etapa({ id: ETAPA, name: "Etapa", position: 1000 })],
     leads,
     contacts: [CONTATO_ANA],
     conversations: conversas,
@@ -209,6 +209,7 @@ describe("GET /board — o payload do card (fatia 1 do #3945)", () => {
 
     const dbPequeno = makeDb({
       pipelines: [funilRow({ id: PIPE, name: "Pedidos", settings: {} })],
+      stages: [etapa({ id: ETAPA, name: "Etapa", position: 1000 })],
       leads: dois,
       contacts: [],
       conversations: [],
@@ -218,6 +219,7 @@ describe("GET /board — o payload do card (fatia 1 do #3945)", () => {
 
     const dbGrande = makeDb({
       pipelines: [funilRow({ id: PIPE, name: "Pedidos", settings: {} })],
+      stages: [etapa({ id: ETAPA, name: "Etapa", position: 1000 })],
       leads: doze,
       contacts: [],
       conversations: [],

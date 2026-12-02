@@ -30,12 +30,14 @@ const QUADRO = semComentarios(
 describe("board do funil esconde pessoal sem apagar (critério 4)", () => {
   it("filtra os leads de contatos pessoais pela mesma primitiva da lista", () => {
     expect(QUADRO).toMatch(/idsDeContatosPessoais/);
-    expect(QUADRO).toMatch(/leadsVisiveis/);
+    expect(QUADRO).toMatch(/pessoais\.length > 0/);
   });
 
-  it("o filtro acontece na leitura, depois de ler e sem paginar para trás", () => {
-    // O board não pagina: filtrar em memória sobre a lista lida não perde nada.
-    expect(QUADRO).toMatch(/\.filter\(/);
+  it("o filtro é do BANCO, e deixa passar o lead sem contato (OPS-203)", () => {
+    // Desde o recorte por etapa (OPS-203) o board pagina por etapa: filtrar em
+    // memória depois de ler faria o total e o offset contarem cards escondidos.
+    // `NOT IN` descarta NULL em SQL, então o lead sem contato entra na disjunção.
+    expect(QUADRO).toMatch(/contact_id\.is\.null,contact_id\.not\.in\./);
   });
 
   it("nenhum delete/remove no caminho dos leads (esconder não é apagar)", () => {

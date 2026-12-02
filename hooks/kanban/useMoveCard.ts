@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api/types";
 import { showApiError } from "@/components/feedback/ApiErrorToast";
 import type { Lead } from "@/lib/types/leads";
 import type { BoardData } from "@/lib/kanban/types";
+import { moveNoTotal } from "@/lib/kanban/patch-do-quadro";
 
 export interface MoveArgs {
   leadId: string;
@@ -92,8 +93,12 @@ export function useMoveCard(pipelineId: string, opcoes: OpcoesDeMove = {}) {
       await qc.cancelQueries({ queryKey });
       const snapshot = qc.getQueryData<BoardData>(queryKey);
       if (snapshot) {
+        const origem = snapshot.leads.find((l) => l.id === args.leadId)?.stage_id;
+        // O total da etapa acompanha o arraste (OPS-203): o evento de realtime do
+        // meu próprio move é eco e não chega a ajustá-lo.
+        const comTotais = origem ? moveNoTotal(snapshot, origem, args.stageId) : snapshot;
         qc.setQueryData<BoardData>(queryKey, {
-          ...snapshot,
+          ...comTotais,
           leads: snapshot.leads.map((l) =>
             l.id === args.leadId
               ? {
@@ -126,16 +131,21 @@ export function useMoveCard(pipelineId: string, opcoes: OpcoesDeMove = {}) {
       // convergência: se a etapa que voltou for diferente da otimista (recusa
       // parcial, regra de entrada, reabertura), o `fundeRespostaNoCard` corrige
       // o card na tela sem nenhuma requisição a mais.
-      qc.setQueryData<BoardData>(queryKey, (atual) =>
-        atual
-          ? {
-              ...atual,
-              leads: atual.leads.map((l) =>
-                l.id === args.leadId ? fundeRespostaNoCard(l, res.data) : l,
-              ),
-            }
-          : atual,
-      );
+      qc.setQueryData<BoardData>(queryKey, (atual) => {
+        if (!atual) return atual;
+        // Se o servidor pôs o card em OUTRA etapa que a otimista (recusa parcial,
+        // regra de entrada), o total acompanha o que ele decidiu.
+        const comTotais =
+          res.data.stage_id && res.data.stage_id !== args.stageId
+            ? moveNoTotal(atual, args.stageId, res.data.stage_id)
+            : atual;
+        return {
+          ...comTotais,
+          leads: atual.leads.map((l) =>
+            l.id === args.leadId ? fundeRespostaNoCard(l, res.data) : l,
+          ),
+        };
+      });
     },
     onError: (err, args, ctx) => {
       if (ctx?.snapshot) qc.setQueryData(queryKey, ctx.snapshot);

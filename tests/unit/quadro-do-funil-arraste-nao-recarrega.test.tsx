@@ -9,7 +9,9 @@
  * enriquecida card a card — saindo a cada gesto.
  *
  * As contagens abaixo são a régua da entrega: antes, 1 invalidação por arraste
- * e 10 por rajada de 10 eventos; depois, 0 e 1. Elas são medidas no
+ * e 10 por rajada de 10 eventos; depois, 0 e 1. Na OPS-203 a rajada caiu para 0
+ * também: o evento é fundido no card do cache, e a releitura do funil sobrou
+ * como rede de segurança (`useRefetchDeSeguranca`). Elas são medidas no
  * `QueryClient` de verdade (`invalidateQueries` é o dublê), não num contador
  * que o próprio teste inventa.
  */
@@ -201,7 +203,7 @@ describe("realtime do quadro", () => {
     return canal.onChange!;
   }
 
-  it("10 eventos em 300 ms viram UMA reconciliação", async () => {
+  it("⭐ 10 eventos em 300 ms NÃO releem o quadro: cada um é fundido no cache (OPS-203)", async () => {
     vi.useFakeTimers();
     const onChange = montarQuadro();
 
@@ -211,26 +213,31 @@ describe("realtime do quadro", () => {
         vi.advanceTimersByTime(30);
       });
     }
-    // A janela só fecha depois do ÚLTIMO evento do lote.
-    expect(invalidar).not.toHaveBeenCalled();
-
     await act(async () => {
-      vi.advanceTimersByTime(JANELA_DA_RAJADA_MS);
+      vi.advanceTimersByTime(TETO_DA_RAJADA_MS);
     });
 
-    expect(invalidar).toHaveBeenCalledTimes(1);
+    // Antes: uma releitura por rajada (e, antes da #4788, uma por evento). Agora: nenhuma.
+    expect(invalidar).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 
-  it("um evento sozinho gera uma reconciliação", async () => {
+  it("⭐ um evento sozinho atualiza o card no cache, sem reler o quadro", async () => {
     vi.useFakeTimers();
     const onChange = montarQuadro();
 
     await act(async () => {
-      onChange(evento("l-20"));
+      onChange({
+        eventType: "UPDATE",
+        new: { id: LEAD, pipeline_id: PIPELINE, stage_id: "s-2", position_in_stage: 500 },
+        old: { id: LEAD },
+      });
       vi.advanceTimersByTime(JANELA_DA_RAJADA_MS);
     });
 
-    expect(invalidar).toHaveBeenCalledTimes(1);
+    expect(cardNoCache().stage_id).toBe("s-2");
+    expect(invalidar).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it("evento de OUTRO funil não reconcilia este quadro", async () => {
@@ -260,12 +267,11 @@ describe("realtime do quadro", () => {
     expect(invalidar).not.toHaveBeenCalled();
   });
 
-  it("rajada CONTÍNUA não morre de fome (o teto dispara mesmo sob tempestade)", async () => {
+  it("⭐ rajada CONTÍNUA de eventos também não relê o quadro (nem a tempestade vira releitura)", async () => {
     vi.useFakeTimers();
     const onChange = montarQuadro();
 
-    // Um evento a cada 100 ms por 1,5 s: sem teto, o debounce seria adiado
-    // para sempre e o quadro nunca acompanharia o servidor.
+    // Um evento a cada 100 ms por 1,5 s.
     for (let i = 0; i < 15; i += 1) {
       await act(async () => {
         onChange(evento(`l-${i + 30}`));
@@ -273,7 +279,7 @@ describe("realtime do quadro", () => {
       });
     }
 
-    expect(invalidar.mock.calls.length).toBeGreaterThanOrEqual(1);
-    expect(invalidar.mock.calls.length).toBeLessThan(15);
+    expect(invalidar).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 });

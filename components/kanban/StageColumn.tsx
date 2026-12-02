@@ -62,6 +62,15 @@ interface StageColumnProps {
    * navegador). Desligado, a cor fica só na bolinha do cabeçalho, como sempre foi.
    */
   corNaColuna?: boolean;
+  /**
+   * O TOTAL EXATO da etapa, quando o quadro traz só os primeiros cards dela
+   * (OPS-203). Ausente = a etapa está inteira em `leads`. Com filtro ativo o
+   * quadro NÃO o passa: o filtro roda sobre o funil inteiro e o total é o que sobrou.
+   */
+  total?: number;
+  /** "Carregar mais": traz os próximos cards da etapa para o quadro. */
+  onCarregarMais?: () => void;
+  carregandoMais?: boolean;
 }
 
 export function StageColumn({
@@ -85,6 +94,9 @@ export function StageColumn({
   denso = false,
   somenteLeitura = false,
   corNaColuna = false,
+  total,
+  onCarregarMais,
+  carregandoMais = false,
 }: StageColumnProps) {
   const t = useT();
   // O TOTAL É POR MOEDA (#1531). Antes ele somava todos os `value_cents` e
@@ -98,6 +110,11 @@ export function StageColumn({
   // `currency` NULL conta como `MOEDA_PADRAO`, porque é o que o card mostra
   // (`KanbanCard`): o total não pode discordar do card que está logo abaixo.
   const moedaDoLead = (l: Lead) => l.currency ?? MOEDA_PADRAO;
+  // Etapa com card de fora (OPS-203): o contador é o total do servidor, e o valor
+  // somado é só o dos cards carregados — vem com "≥" para não passar por total.
+  const totalDaEtapa = total ?? leads.length;
+  const restantes = Math.max(0, totalDaEtapa - leads.length);
+  const parcial = restantes > 0;
   const totais = somaPorMoeda(leads, (l) => l.value_cents, moedaDoLead);
   // A ordem: primeiro a moeda com MAIS NEGÓCIOS COM VALOR na coluna (empate em
   // ordem alfabética), depois as demais em ordem alfabética. Conta negócios, não
@@ -284,7 +301,7 @@ export function StageColumn({
               <h2 className="flex-1 truncate text-sm font-semibold text-text">{stage.name}</h2>
             )}
             <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted tabular-nums">
-              {selecionadosAqui > 0 ? `${selecionadosAqui}/${leads.length}` : leads.length}
+              {selecionadosAqui > 0 ? `${selecionadosAqui}/${totalDaEtapa}` : totalDaEtapa}
             </span>
           </div>
 
@@ -298,10 +315,11 @@ export function StageColumn({
                 corNaColuna && stage.color ? "text-text" : "text-text-muted",
               )}
             >
+              {parcial && "≥ "}
               {formatSomaPorMoeda(totais, formatValorDoNegocio, { primeira })}
               {ponderados !== null && (
                 <span className="ml-2">
-                  · {t("ponderado")}{" "}
+                  · {t("ponderado")} {parcial && "≥ "}
                   {formatSomaPorMoeda(ponderados, formatValorDoNegocio, { primeira })}
                 </span>
               )}
@@ -349,6 +367,23 @@ export function StageColumn({
                 title={`${mostrados.length} / ${leads.length}`}
               >
                 {t("Mostrar mais")} {Math.min(CARDS_POR_VEZ, escondidos)}
+              </button>
+            )}
+            {escondidos === 0 && parcial && onCarregarMais && (
+              <button
+                type="button"
+                disabled={carregandoMais}
+                onClick={() => {
+                  // Em ganho/perda o corte de 50 é do cliente: sobe junto, para os
+                  // cards que chegam não ficarem escondidos atrás de outro "Mostrar mais".
+                  setLimite((n) => n + CARDS_POR_VEZ);
+                  onCarregarMais();
+                }}
+                className="rounded-md border border-dashed border-border py-1.5 text-xs font-medium text-text-muted hover:bg-surface hover:text-text disabled:opacity-60"
+                data-testid="carregar-mais-da-etapa"
+                title={`${leads.length} / ${totalDaEtapa}`}
+              >
+                {t("Carregar mais")} ({restantes} {t("restantes")})
               </button>
             )}
             {leads.length === 0 && !snapshot.isDraggingOver && (

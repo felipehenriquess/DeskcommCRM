@@ -126,26 +126,6 @@ export function PipelinePageClient({
     setVisaoDaUrlAnterior(visaoDaUrl);
     setVisao(visaoDaUrl);
   }
-  /**
-   * ⚠️ A LEITURA CARA SÓ QUANDO ELA É A RESPOSTA (#3172, item 4 do CR).
-   *
-   * O quadro lê o funil INTEIRO; a lista existe para não lê-lo. Com a Lista
-   * aberta, `enabled: false` desliga a consulta do quadro — e com ela o canal
-   * de realtime e a rede de segurança —, e o que a tela paga é a página da
-   * rota `…/leads` mais as duas consultas leves do server component.
-   *
-   * Quadro e Calendário continuam exatamente como hoje: as duas olham o mesmo
-   * funil, e uma delas (o quadro) é quem alimenta o calendário.
-   */
-  const { data, isLoading, error, pulses, realtimeStatus, seguranca } = useBoard(
-    pipelineId,
-    searchParams.get("lead"),
-    // Funil arquivado só tem o quadro (#1298): com `?visao=lista` na URL a lista
-    // não é desenhada, então a consulta do quadro não pode ficar desligada pela
-    // visão CRUA — a tela cairia em "Carregando…" para sempre. O funil do
-    // servidor já diz se está arquivado antes de o quadro chegar.
-    { enabled: visao !== "lista" || funilInicial.is_archived === true },
-  );
   const router = useRouter();
   const pathname = usePathname();
   /**
@@ -203,6 +183,35 @@ export function PipelinePageClient({
       router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
     },
     [router, pathname, searchParams],
+  );
+  // Filtro ativo = alguma escolha da barra além do padrão (`filtersToParams` vazio).
+  const filtroAtivo = filtersToParams(filters) !== "";
+  /**
+   * ⚠️ A LEITURA CARA SÓ QUANDO ELA É A RESPOSTA (#3172, item 4 do CR).
+   *
+   * O quadro lê o funil INTEIRO; a lista existe para não lê-lo. Com a Lista
+   * aberta, `enabled: false` desliga a consulta do quadro — e com ela o canal
+   * de realtime e a rede de segurança —, e o que a tela paga é a página da
+   * rota `…/leads` mais as duas consultas leves do server component.
+   *
+   * Quadro e Calendário continuam exatamente como hoje: as duas olham o mesmo
+   * funil, e uma delas (o quadro) é quem alimenta o calendário.
+   */
+  const { data, isLoading, error, pulses, realtimeStatus, seguranca } = useBoard(
+    pipelineId,
+    searchParams.get("lead"),
+    // Funil arquivado só tem o quadro (#1298): com `?visao=lista` na URL a lista
+    // não é desenhada, então a consulta do quadro não pode ficar desligada pela
+    // visão CRUA — a tela cairia em "Carregando…" para sempre. O funil do
+    // servidor já diz se está arquivado antes de o quadro chegar.
+    {
+      enabled: visao !== "lista" || funilInicial.is_archived === true,
+      // O quadro traz os 50 primeiros de cada etapa (OPS-203). Filtro e calendário
+      // decidem no cliente sobre o funil TODO — a busca por nome, as três caixas de
+      // etiqueta, a categoria de perda —, então com um deles ativo o quadro pede o
+      // funil inteiro, como sempre pediu. Sem filtro, o recorte vale.
+      completo: filtroAtivo || visao === "calendario",
+    },
   );
   /**
    * Trocar de visão ESCREVE na URL (#3172, item 4 do CR): é o que faz o
@@ -568,6 +577,9 @@ export function PipelinePageClient({
           pipelineId={pipelineId}
           stages={data.stages}
           leads={filteredLeads}
+          // O total por etapa só vale sem filtro: com filtro, o funil veio inteiro
+          // e o total da coluna é o que sobrou dele.
+          totaisPorEtapa={filtroAtivo ? undefined : data.stage_counts}
           pulses={pulses}
           pipeline={data.pipeline}
           selectedIds={selectedIds}

@@ -32,7 +32,7 @@ vi.mock("@/lib/auth/server", () => ({
   })),
 }));
 
-import { PIPE, funilRow, makeDb, negocio } from "@/tests/helpers/stages-db-double";
+import { PIPE, etapa, funilRow, makeDb, negocio } from "@/tests/helpers/stages-db-double";
 
 const STAGE = "e2";
 const DIA = 24 * 60 * 60 * 1000;
@@ -82,6 +82,7 @@ const SEM_RECORTE = QUADRO.map((l) => l.id).sort();
 function dbDoFunil(settings: Record<string, unknown>, leads = QUADRO) {
   return makeDb({
     pipelines: [funilRow({ id: PIPE, name: "Pedidos", settings })],
+    stages: [etapa({ id: STAGE, name: "Etapa", position: 1000 })],
     leads,
   });
 }

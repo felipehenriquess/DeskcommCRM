@@ -89,7 +89,7 @@ async function lerQuadro(): Promise<{
   headers: Headers;
 }> {
   const { GET } = await import("./route");
-  const res = await GET(new NextRequest(`http://localhost/api/v1/pipelines/${PIPE}/board`), {
+  const res = await GET(new NextRequest(`http://localhost/api/v1/pipelines/${PIPE}/board?per_stage=200`), {
     params: Promise.resolve({ id: PIPE }),
   });
   return { status: res.status, corpo: (await res.json()) as never, headers: res.headers };

@@ -354,7 +354,7 @@ export interface Registro {
  */
 interface Clausula {
   coluna: string;
-  op: "is" | "eq" | "neq";
+  op: "is" | "eq" | "neq" | "gte" | "not.in";
   valor: unknown;
 }
 
@@ -368,12 +368,36 @@ interface Clausula {
  * para aqui, alto.
  */
 function clausulasDoOu(expressao: string): Clausula[] {
-  return expressao.split(",").map((bruta) => {
-    const [coluna, op, ...resto] = bruta.trim().split(".");
-    if (!coluna || !op || resto.length !== 1 || (op !== "is" && op !== "eq" && op !== "neq")) {
+  // A vírgula separa cláusulas SÓ fora de parênteses: `not.in.(a,b)` leva vírgula
+  // dentro. O valor pode ter ponto (timestamp ISO), então o corte é nos dois
+  // primeiros pontos — `not.in.` ocupa três segmentos.
+  const brutas: string[] = [];
+  let fundo = 0;
+  let atual = "";
+  for (const ch of expressao) {
+    if (ch === "(") fundo++;
+    if (ch === ")") fundo--;
+    if (ch === "," && fundo === 0) {
+      brutas.push(atual);
+      atual = "";
+    } else atual += ch;
+  }
+  brutas.push(atual);
+
+  return brutas.map((bruta) => {
+    const texto = bruta.trim();
+    const i1 = texto.indexOf(".");
+    const coluna = texto.slice(0, i1);
+    const resto = texto.slice(i1 + 1);
+    if (resto.startsWith("not.in.(") && resto.endsWith(")")) {
+      return { coluna, op: "not.in", valor: resto.slice(8, -1).split(",") };
+    }
+    const i2 = resto.indexOf(".");
+    const op = resto.slice(0, i2);
+    const cru = resto.slice(i2 + 1);
+    if (!coluna || i1 < 0 || i2 < 0 || (op !== "is" && op !== "eq" && op !== "neq" && op !== "gte")) {
       throw new Error(`dublê: cláusula de .or() não suportada: "${bruta}"`);
     }
-    const cru = resto[0]!;
     if (op === "is" && cru !== "null") {
       throw new Error(`dublê: .is("${coluna}", ...) só é suportado com null (veio "${cru}")`);
     }
@@ -386,6 +410,13 @@ function casa(linha: Linha, clausula: Clausula): boolean {
   const valor = linha[clausula.coluna];
   if (clausula.op === "is") return valor === null || valor === undefined;
   if (clausula.op === "eq") return valor === clausula.valor;
+  // SQL: comparação com NULL não é verdadeira — `NOT IN` e `>=` excluem o nulo.
+  if (clausula.op === "not.in") {
+    return valor !== null && valor !== undefined && !(clausula.valor as unknown[]).includes(valor);
+  }
+  if (clausula.op === "gte") {
+    return valor !== null && valor !== undefined && String(valor) >= String(clausula.valor);
+  }
   return valor !== null && valor !== undefined && valor !== clausula.valor;
 }
 

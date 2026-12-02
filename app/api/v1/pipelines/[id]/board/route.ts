@@ -41,7 +41,8 @@ import {
   type LinhaDoAnexoNoQuadro,
 } from "@/lib/kanban/anexos-no-card";
 import { camposDeArquivoDoNegocio } from "@/lib/leads/campos-do-funil";
-import { diasDeRecorte, recortaEncerradosAntigos } from "@/lib/kanban/recorte-de-encerrados";
+import { diasDeRecorte } from "@/lib/kanban/recorte-de-encerrados";
+import { ID_SEGURO, lerJanela } from "@/lib/kanban/janela-do-quadro";
 import { anexarTarefasAosNegocios, type LinhaDaTarefaNoQuadro } from "@/lib/kanban/tarefas-no-quadro";
 import { withOwnerUserNames } from "@/lib/kanban/nome-do-dono";
 import { buscaEmLotes } from "@/lib/supabase/em-lotes";
@@ -704,84 +705,128 @@ async function responder(
   // só vale na sessão, e o token usa o cliente admin.
   const orgId = (pipeline as Pipeline).organization_id;
 
-  const [{ data: stages, error: stagesErr }, leituraDosLeads] = await Promise.all([
-    supabase
-      .from("crm_stages")
-      .select("*")
-      .eq("organization_id", orgId)
-      .eq("pipeline_id", pipelineId)
-      .eq("is_archived", false)
-      .order("position"),
-    // ─── A LEITURA PAGINADA (#4321) ────────────────────────────────────────
-    // O PostgREST corta TODA resposta em `max_rows` (1000, `supabase/config.toml`)
-    // sem erro: sem `.range()` o quadro de um funil grande chegava com um pedaço
-    // arbitrário e a tela dizia que era o funil inteiro. `lerPaginado` lê por
-    // páginas e prova o fim pelo `count` exato da primeira — quando não consegue
-    // provar (mais páginas que o teto), devolve `truncado` e a resposta AVISA.
-    //
-    // O `organization_id` não é redundância com a RLS: é a PRIMEIRA coluna de
-    // `idx_crm_leads_org_pipeline_position_id` (`supabase/baseline.sql`). Sem
-    // ele o índice não serve e a consulta varre o funil inteiro filtrando a
-    // organização linha a linha.
-    lerPaginado<Lead>((inicio, fim, contar) =>
-      supabase
-        .from("crm_leads")
-        // O genérico explícito (`<string, Lead>`) porque a lista de colunas é
-        // montada em tempo de execução: sem ele o tipo da linha vira
-        // `GenericStringError[]` e o `lerPaginado<Lead>` não fecha.
-        .select<string, Lead>(COLUNAS_DO_QUADRO, contar ? { count: "exact" } : undefined)
-        .eq("organization_id", orgId)
-        .eq("pipeline_id", pipelineId)
-        .neq("status", "archived")
-        .order("position_in_stage")
-        .order("id")
-        .range(inicio, fim),
-    ),
-  ]);
-
+  const { data: stages, error: stagesErr } = await supabase
+    .from("crm_stages")
+    .select("*")
+    .eq("organization_id", orgId)
+    .eq("pipeline_id", pipelineId)
+    .eq("is_archived", false)
+    .order("position");
   if (stagesErr) return fail("internal_error", stagesErr.message, 500, { requestId });
-  if (leituraDosLeads.erro) {
-    return fail("internal_error", leituraDosLeads.erro, 500, { requestId });
+  const etapas = (stages ?? []) as Stage[];
+
+  // ─── O RECORTE POR ETAPA (OPS-203, K2/K4) ──────────────────────────────
+  // O quadro de um funil com milhares de negócios chegava com TODOS os cards
+  // (7 MB, 3–11 s) e era relido inteiro a cada evento. Agora a resposta traz os
+  // primeiros `per_stage` cards de CADA etapa, mais o total EXATO da etapa
+  // (`stage_counts`, o `count` da mesma consulta — não o teto de 5.000 do
+  // `lerPaginado`). O resto vem sob demanda: `?stage_id=&offset=&limit=`.
+  const sp = req.nextUrl.searchParams;
+  const janela = lerJanela(sp, orgDoToken !== null, etapas);
+  if (janela.tipo === "erro") {
+    return fail("validation_failed", janela.mensagem, 422, { requestId });
   }
-  const leads = leituraDosLeads.linhas;
 
   // Contato pessoal some do board mas a linha continua no banco (spec 21, etapa
   // 8, decisão 2 — critério 4): o card não é listado e volta ao desmarcar, com
-  // o histórico intacto. Filtro em memória sobre a lista já lida: o board não
-  // pagina, então nada se perde por filtrar depois de ler. NUNCA `delete`.
-  const pessoais = await idsDeContatosPessoais(
-    supabase,
-    (pipeline as Pipeline).organization_id,
-  );
-  const leadsVisiveis =
-    pessoais.length > 0
-      ? ((leads ?? []) as Lead[]).filter(
-          (l) => l.contact_id === null || !pessoais.includes(l.contact_id),
-        )
-      : ((leads ?? []) as Lead[]);
+  // o histórico intacto. NUNCA `delete`. Desde a OPS-203 o filtro é do BANCO, e
+  // não da memória: com o recorte por etapa, filtrar depois de ler faria o total
+  // e o `offset` contarem cards que a tela nunca mostra.
+  const pessoais = await idsDeContatosPessoais(supabase, orgId);
 
   // ─── O RECORTE DE ENCERRADOS ANTIGOS (#2995) ────────────────────────────
-  // A opção é POR FUNIL (`crm_pipelines.settings.ocultar_encerrados_dias`,
-  // lida do pipeline que a consulta acima já trouxe) e vem desligada: chave
-  // ausente devolve `null` e o quadro segue trazendo tudo, como sempre trouxe.
-  //
-  // Mesmo lugar e mesma técnica do filtro de contato pessoal acima — em MEMÓRIA,
-  // sobre a lista já lida —, e pelo mesmo motivo: o quadro não pagina (ordena
-  // tudo por `position_in_stage` numa leitura só), então filtrar depois de ler
-  // não perde nada e evita uma segunda ida ao banco só para saber a opção antes
-  // de buscar. É pergunta de EXIBIÇÃO: a linha continua no banco com o
-  // histórico intacto, e desligar a opção a traz de volta inteira. Nada aqui
-  // apaga, arquiva ou mexe em `status`.
-  //
-  // O `?lead=` é o negócio que o link pediu (o dossiê abre por ele): fica mesmo
-  // antigo. Ele só é comparado com a lista JÁ filtrada acima, então não traz de
-  // volta nada que o filtro de contato pessoal tirou.
-  const leadsDoQuadro = recortaEncerradosAntigos(
-    leadsVisiveis,
-    diasDeRecorte((pipeline as Pipeline).settings),
-    new Date(),
-    req.nextUrl.searchParams.get("lead"),
-  );
+  // A opção é POR FUNIL (`crm_pipelines.settings.ocultar_encerrados_dias`) e vem
+  // desligada. Mesma régua de `recortaEncerradosAntigos` (aberto nunca sai;
+  // encerrado sem `closed_at` fica; `?lead=` fica), agora como cláusula do
+  // banco. É pergunta de EXIBIÇÃO: nada aqui apaga, arquiva ou mexe em `status`.
+  const dias = diasDeRecorte((pipeline as Pipeline).settings);
+  const leadPedido = sp.get("lead");
+  const manter = leadPedido && ID_SEGURO.test(leadPedido) ? leadPedido : null;
+  const cortePorData =
+    dias === null ? null : new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
+
+  const consultaDeNegocios = (contar: boolean) => {
+    let q = supabase
+      .from("crm_leads")
+      // O genérico explícito (`<string, Lead>`) porque a lista de colunas é
+      // montada em tempo de execução: sem ele o tipo da linha vira
+      // `GenericStringError[]`.
+      .select<string, Lead>(COLUNAS_DO_QUADRO, contar ? { count: "exact" } : undefined)
+      .eq("organization_id", orgId)
+      .eq("pipeline_id", pipelineId)
+      .neq("status", "archived");
+    // `contact_id NOT IN (...)` descarta NULL em SQL: lead sem contato tem de
+    // ficar, então o NULL entra na disjunção.
+    if (pessoais.length > 0) {
+      q = q.or(`contact_id.is.null,contact_id.not.in.(${pessoais.join(",")})`);
+    }
+    if (cortePorData) {
+      q = q.or(
+        `status.eq.open,closed_at.is.null,closed_at.gte.${cortePorData}${manter ? `,id.eq.${manter}` : ""}`,
+      );
+    }
+    return q;
+  };
+
+  let leadsDoQuadro: Lead[] = [];
+  let truncadoDosLeads = false;
+  let stageCounts: Record<string, number> | undefined;
+  const stageNext: Record<string, number> = {};
+
+  if (janela.tipo === "todos") {
+    // A LEITURA PAGINADA (#4321), como sempre foi: o PostgREST corta TODA
+    // resposta em `max_rows` (1000) sem erro. `lerPaginado` lê por páginas e
+    // prova o fim pelo `count` exato da primeira. O `organization_id` é a
+    // PRIMEIRA coluna de `idx_crm_leads_org_pipeline_position_id`.
+    const leitura = await lerPaginado<Lead>((inicio, fim, contar) =>
+      consultaDeNegocios(contar).order("position_in_stage").order("id").range(inicio, fim),
+    );
+    if (leitura.erro) return fail("internal_error", leitura.erro, 500, { requestId });
+    leadsDoQuadro = leitura.linhas;
+    truncadoDosLeads = leitura.truncado;
+  } else if (janela.tipo === "ids") {
+    const { data, error } = await consultaDeNegocios(false).in("id", janela.ids);
+    if (error) return fail("internal_error", error.message, 500, { requestId });
+    leadsDoQuadro = (data ?? []) as Lead[];
+  } else {
+    const alvo = janela.tipo === "etapa" ? etapas.filter((e) => e.id === janela.stageId) : etapas;
+    const inicio = janela.tipo === "etapa" ? janela.offset : 0;
+    const quantos = janela.tipo === "etapa" ? janela.limit : janela.porEtapa;
+    const leituras = await Promise.all(
+      alvo.map(async (e) => {
+        // `quantos + 1`: a linha a mais NÃO é card, é a posição do primeiro
+        // card que ficou de fora (`stage_next`) — o arraste para o fim da parte
+        // carregada precisa dela para não cair depois de um card escondido.
+        const { data, error, count } = await consultaDeNegocios(true)
+          .eq("stage_id", e.id)
+          .order("position_in_stage")
+          .order("id")
+          .range(inicio, inicio + quantos);
+        return { etapa: e, linhas: (data ?? []) as Lead[], total: count, error };
+      }),
+    );
+    stageCounts = {};
+    for (const l of leituras) {
+      if (l.error) return fail("internal_error", l.error.message, 500, { requestId });
+      const cabem = l.linhas.slice(0, quantos);
+      const deFora = l.linhas[quantos];
+      if (deFora) stageNext[l.etapa.id] = deFora.position_in_stage;
+      stageCounts[l.etapa.id] = l.total ?? inicio + cabem.length;
+      leadsDoQuadro.push(...cabem);
+    }
+    // O negócio que o link pediu (`?lead=`) vem mesmo além do corte: o dossiê
+    // procura o card na lista do quadro, e sem isto não abre para quem está
+    // depois do 50º da etapa.
+    if (manter && janela.tipo === "etapas" && !leadsDoQuadro.some((l) => l.id === manter)) {
+      const { data } = await consultaDeNegocios(false).eq("id", manter).limit(1);
+      leadsDoQuadro.push(...((data ?? []) as Lead[]));
+    }
+  }
+  if (janela.tipo === "todos") {
+    // Sem corte por etapa, o total da etapa é o que veio.
+    stageCounts = {};
+    for (const l of leadsDoQuadro) stageCounts[l.stage_id] = (stageCounts[l.stage_id] ?? 0) + 1;
+  }
 
   const leadsWithOwner = await withOwnerAgents(
     supabase,
@@ -860,7 +905,7 @@ async function responder(
   // O AVISO de recorte (#4321) soma TODAS as leituras do quadro que provam o
   // próprio fim: os negócios, as tarefas e os anexos. Antes, só a primeira
   // sabia se tinha sido cortada — e as duas de apoio cortavam caladas.
-  const truncado = leituraDosLeads.truncado || leadsComTarefas.truncado || leadsComAnexos.truncado;
+  const truncado = truncadoDosLeads || leadsComTarefas.truncado || leadsComAnexos.truncado;
 
   const leadsComConversa = await withConversas(
     supabase,
@@ -883,11 +928,15 @@ async function responder(
 
   const board: BoardData = {
     pipeline: pipeline as Pipeline,
-    stages: (stages ?? []) as Stage[],
+    stages: etapas,
     leads: leadsComMarcadores.leads.map(
       (lead) =>
         ocultarProvaMetaNaResposta(lead as unknown as Record<string, unknown>) as unknown as Lead,
     ),
+    // Totais EXATOS por etapa (OPS-203): o cabeçalho da coluna mostra isto, e
+    // não quantos cards vieram. Ausente só na leitura por `lead_ids`.
+    ...(janela.tipo !== "ids" && stageCounts ? { stage_counts: stageCounts } : {}),
+    ...(Object.keys(stageNext).length > 0 ? { stage_next: stageNext } : {}),
     // O AVISO anda com o corpo (#4321): quando a leitura não conseguiu provar o
     // fim, quem desenha o quadro precisa saber que está vendo um recorte — o
     // resto do contrato fica igual. Ausente quando o fim foi provado, então o

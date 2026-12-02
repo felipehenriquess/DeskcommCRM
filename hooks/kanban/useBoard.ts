@@ -6,6 +6,13 @@ import { useRealtimeChannel } from "@/hooks/realtime/useRealtimeChannel";
 import { useRefetchDeSeguranca } from "@/hooks/realtime/useRefetchDeSeguranca";
 import { apiClient } from "@/lib/api/client";
 import type { BoardData } from "@/lib/kanban/types";
+import {
+  aplicarEventoDeLead,
+  assinaturaDoQuadro,
+  fundeCardsBuscados,
+  fundeNaReleitura,
+  type EventoDeLead,
+} from "@/lib/kanban/patch-do-quadro";
 
 /**
  * Fetch board via API route (NOT direct supabase-js).
@@ -15,10 +22,25 @@ import type { BoardData } from "@/lib/kanban/types";
  * and PostgREST returns PGRST116. Routing through /api/v1/pipelines/[id]/board
  * uses the server-side cookie reader, identical to every other authed query.
  */
-async function fetchBoard(pipelineId: string, leadPedido: string | null): Promise<BoardData> {
+async function fetchBoard(
+  pipelineId: string,
+  leadPedido: string | null,
+  completo = false,
+  leadIds: readonly string[] | null = null,
+): Promise<BoardData> {
   // `?lead=` faz o recorte de encerrados antigos (#2995) manter o negócio que o
   // link pediu, para o dossiê dele abrir mesmo com a opção ligada.
-  const qs = leadPedido ? `?lead=${encodeURIComponent(leadPedido)}` : "";
+  //
+  // Por padrão o servidor traz os 50 primeiros de CADA etapa e o total exato
+  // (OPS-203). `completo` pede o funil inteiro (`per_stage=all`): é o que quem
+  // decide sobre o funil todo no cliente — filtro, calendário — precisa.
+  const params: string[] = [];
+  if (leadIds) params.push(`lead_ids=${leadIds.map(encodeURIComponent).join(",")}`);
+  else {
+    if (leadPedido) params.push(`lead=${encodeURIComponent(leadPedido)}`);
+    if (completo) params.push("per_stage=all");
+  }
+  const qs = params.length > 0 ? `?${params.join("&")}` : "";
   const res = await apiClient.get<{ data: BoardData }>(
     `/api/v1/pipelines/${pipelineId}/board${qs}`,
   );
@@ -28,6 +50,19 @@ async function fetchBoard(pipelineId: string, leadPedido: string | null): Promis
     return (res as { data: BoardData }).data;
   }
   return res as unknown as BoardData;
+}
+
+/** A página seguinte de UMA etapa — "Carregar mais" (OPS-203). */
+export async function fetchPaginaDaEtapa(
+  pipelineId: string,
+  stageId: string,
+  offset: number,
+  limit = 50,
+): Promise<BoardData> {
+  const res = await apiClient.get<{ data: BoardData }>(
+    `/api/v1/pipelines/${pipelineId}/board?stage_id=${encodeURIComponent(stageId)}&offset=${offset}&limit=${limit}`,
+  );
+  return (res && typeof res === "object" && "data" in res ? res.data : res) as BoardData;
 }
 
 /**
@@ -97,6 +132,14 @@ export const JANELA_DA_RAJADA_MS = 250;
 export const TETO_DA_RAJADA_MS = 1_000;
 
 /**
+ * A rede de segurança relê o quadro de tempos em tempos — três minutos (OPS-203;
+ * eram 45 s). Cada evento já é fundido no cache, então a releitura é conferência,
+ * e não o caminho normal. Efeito colateral aceito: a janela em que uma revogação
+ * de acesso se reflete numa aba já aberta passa de 45 s para 3 min.
+ */
+export const INTERVALO_DA_REDE_DE_SEGURANCA_MS = 3 * 60_000;
+
+/**
  * A CHAVE DE CACHE DO QUADRO — uma só, e exportada.
  *
  * `useMotivosDePerdaDoFunil` lê o quadro pela cache em vez de buscar de novo. Com
@@ -127,11 +170,18 @@ export function chaveDoQuadro(pipelineId: string | null) {
 export function useBoard(
   pipelineId: string | null,
   leadPedido: string | null = null,
-  opcoes?: { enabled?: boolean },
+  opcoes?: { enabled?: boolean; completo?: boolean },
 ) {
   const qc = useQueryClient();
   const queryKey = useMemo(() => chaveDoQuadro(pipelineId), [pipelineId]);
   const ativo = !!pipelineId && (opcoes?.enabled ?? true);
+  /**
+   * O funil INTEIRO em vez dos 50 por etapa (OPS-203): filtro e calendário
+   * decidem no cliente sobre todos os cards. Lido por ref porque o `queryFn`
+   * roda fora do render, e o que vale é o pedido de AGORA.
+   */
+  const completo = opcoes?.completo ?? false;
+  const completoRef = useRef(completo);
 
   /**
    * Cards que acabaram de mudar POR EVENTO REMOTO — o pulso da Wave 3.
@@ -171,7 +221,12 @@ export function useBoard(
 
   const query = useQuery({
     queryKey,
-    queryFn: () => fetchBoard(pipelineId as string, leadPedido),
+    // A releitura preserva o que "Carregar mais" já trouxe (fundeNaReleitura).
+    queryFn: async () =>
+      fundeNaReleitura(
+        await fetchBoard(pipelineId as string, leadPedido, completoRef.current),
+        qc.getQueryData<BoardData>(queryKey),
+      ),
     enabled: ativo,
     // Com o staleTime global de 30 s (lib/query/client.ts), um quadro fresco no
     // cache seria entregue sem buscar, e o `?lead=` não chegaria à rota. A chave
@@ -179,6 +234,44 @@ export function useBoard(
     // leem e escrevem a chave exata.
     refetchOnMount: leadPedido ? "always" : true,
   });
+
+  /**
+   * OS CARDS QUE SÓ O SERVIDOR SABE MONTAR (OPS-203): negócio novo (a linha crua do
+   * evento não tem contato, conversa nem score) e mudança de contato ou dono. Vão
+   * juntos, numa leitura de até 20 ids — `?lead_ids=` — depois de uma folga curta.
+   */
+  const buscaPendente = useRef<Set<string>>(new Set());
+  const contados = useRef<Map<string, string>>(new Map());
+  const timerDaBusca = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const enfileirarBusca = useCallback(
+    (ids: string[], contouNovo?: { id: string; stageId: string }) => {
+      if (ids.length === 0) return;
+      for (const id of ids) buscaPendente.current.add(id);
+      if (contouNovo) contados.current.set(contouNovo.id, contouNovo.stageId);
+      if (timerDaBusca.current) return;
+      timerDaBusca.current = setTimeout(async () => {
+        timerDaBusca.current = null;
+        // Em lotes de 20: o que sobrar de uma rajada grande sai na volta do laço.
+        while (buscaPendente.current.size > 0) {
+          const lote = [...buscaPendente.current].slice(0, 20);
+          for (const id of lote) buscaPendente.current.delete(id);
+          const doLote = new Map([...contados.current].filter(([id]) => lote.includes(id)));
+          for (const id of doLote.keys()) contados.current.delete(id);
+          try {
+            const resposta = await fetchBoard(pipelineId as string, null, false, lote);
+            qc.setQueryData<BoardData>(queryKey, (b) =>
+              b ? fundeCardsBuscados(b, resposta.leads, doLote) : b,
+            );
+          } catch {
+            // Sem o card, o total ficaria com um +1 sem dono: a releitura resolve.
+            agendarReconciliacao();
+          }
+        }
+      }, JANELA_DA_RAJADA_MS);
+    },
+    [agendarReconciliacao, pipelineId, qc, queryKey],
+  );
 
   const onChange = useCallback(
     (payload: unknown) => {
@@ -195,7 +288,23 @@ export function useBoard(
       // também não entra — a ação local tem o feedback dela.
       const eco = leadId !== null && ehEcoLocal(leadId);
 
-      if (!eco) agendarReconciliacao();
+      // ─── UM CARD MUDOU: ATUALIZA O CARD, NÃO O FUNIL (OPS-203, K3) ───────
+      // Antes cada rajada de eventos relia o quadro INTEIRO (7 MB, 3–11 s, ~4×
+      // por minuto com a aba parada). Agora o evento é fundido no cache: card
+      // atualizado, movido de etapa, removido ou — se for novo — buscado sozinho
+      // (`?lead_ids=`), com o total de cada etapa ajustado. A releitura do funil
+      // sobrou como REDE DE SEGURANÇA (`useRefetchDeSeguranca`, a cada alguns
+      // minutos e ao voltar para a aba) e como saída quando o evento não dá
+      // para fundir (sem id).
+      if (!eco) {
+        const atual = qc.getQueryData<BoardData>(queryKey);
+        if (leadId === null) agendarReconciliacao();
+        else if (atual) {
+          const r = aplicarEventoDeLead(atual, payload as EventoDeLead);
+          if (r.board !== atual) qc.setQueryData<BoardData>(queryKey, r.board);
+          enfileirarBusca(r.buscar, r.contouNovo);
+        }
+      }
 
       if (!leadId || eco) return;
 
@@ -227,7 +336,7 @@ export function useBoard(
         }, PULSE_MS),
       );
     },
-    [agendarReconciliacao, pipelineId],
+    [agendarReconciliacao, enfileirarBusca, pipelineId, qc, queryKey],
   );
 
   // O STATUS DO CANAL NÃO PODE SER DESCARTADO. `useRealtimeChannel` calcula
@@ -259,14 +368,28 @@ export function useBoard(
   // do unmount é rede pendurada sem tela para redesenhar.
   useEffect(() => {
     const pendentes = timers.current;
+    const aBuscar = buscaPendente.current;
+    const contadosAgora = contados.current;
     return () => {
       for (const t of pendentes.values()) clearTimeout(t);
       pendentes.clear();
       if (reconciliacao.current) clearTimeout(reconciliacao.current);
       reconciliacao.current = null;
       inicioDoLote.current = null;
+      if (timerDaBusca.current) clearTimeout(timerDaBusca.current);
+      timerDaBusca.current = null;
+      aBuscar.clear();
+      contadosAgora.clear();
     };
   }, []);
+
+  // Pediram o funil inteiro (filtro, calendário): relê UMA vez, completo. Voltar
+  // ao recorte não relê — o cache já tem tudo e os totais continuam exatos.
+  useEffect(() => {
+    const mudou = completoRef.current !== completo;
+    completoRef.current = completo;
+    if (mudou && completo && ativo) void qc.invalidateQueries({ queryKey, exact: true });
+  }, [completo, ativo, qc, queryKey]);
 
   // Trocar de funil no mesmo componente não pode arrastar a rajada do funil
   // ANTERIOR: o lote pendente releia a chave velha e some com ele.
@@ -285,15 +408,12 @@ export function useBoard(
   // movido, lead editado) e barata de calcular a cada verificação.
   const seguranca = useRefetchDeSeguranca<BoardData>({
     queryKey,
-    assinatura: (d) => {
-      const leads = d?.leads ?? [];
-      let maior = "";
-      for (const l of leads) {
-        const u = (l as { updated_at?: string }).updated_at ?? "";
-        if (u > maior) maior = u;
-      }
-      return `${leads.length}:${maior}`;
-    },
+    // A assinatura soma os totais por etapa (OPS-203): é sensível ao que o canal
+    // deveria ter trazido — card novo, movido ou editado, e a contagem da etapa.
+    assinatura: assinaturaDoQuadro,
+    // Cada evento já é fundido no cache; a releitura inteira é a rede de segurança,
+    // e não o caminho normal — daí minutos, e não os 45 s do padrão.
+    intervaloMs: INTERVALO_DA_REDE_DE_SEGURANCA_MS,
     ultimaEntrega,
     enabled: ativo,
   });

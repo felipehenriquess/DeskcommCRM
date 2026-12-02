@@ -277,3 +277,51 @@ describe("diálogos do menu do card", () => {
     expect(await screen.findByTestId("dialogo-mover")).toBeTruthy();
   });
 });
+
+describe("etapa cortada pelo servidor — total exato e 'Carregar mais' (OPS-203, K4)", () => {
+  it("⭐ o contador mostra o TOTAL do servidor e o botão diz quantos faltam", async () => {
+    const user = userEvent.setup();
+    const carregar = vi.fn();
+    render(
+      coluna(etapa({ id: "s-aberta", name: "Negociação" }), negocios(50, "s-aberta"), {
+        total: 3013,
+        onCarregarMais: carregar,
+      }),
+    );
+
+    expect(screen.getByText("3013")).toBeTruthy();
+    const botao = screen.getByTestId("carregar-mais-da-etapa");
+    expect(botao.textContent).toBe("Carregar mais (2963 restantes)");
+    await user.click(botao);
+    expect(carregar).toHaveBeenCalledTimes(1);
+  });
+
+  it("etapa inteira na tela: sem botão, contador é o que veio", () => {
+    render(
+      coluna(etapa({ id: "s-aberta", name: "Negociação" }), negocios(7, "s-aberta"), {
+        total: 7,
+        onCarregarMais: vi.fn(),
+      }),
+    );
+    expect(screen.queryByTestId("carregar-mais-da-etapa")).toBeNull();
+    expect(screen.getByText("7")).toBeTruthy();
+  });
+
+  it("o valor somado de uma etapa cortada vem com '≥': é só o dos cards carregados", () => {
+    const leads = negocios(2, "s-aberta").map((l) => ({ ...l, value_cents: 10_000, currency: "BRL" }));
+    render(coluna(etapa({ id: "s-aberta", name: "Negociação" }), leads, { total: 40, onCarregarMais: vi.fn() }));
+    expect(screen.getByText(/^≥/).textContent).toContain("200,00");
+  });
+
+  it("⭐ em ganho/perda o clique também sobe o corte de 50 do cliente: os cards que chegam aparecem", async () => {
+    const user = userEvent.setup();
+    const inicial = negocios(50, "s-perdido");
+    const { rerender } = render(
+      coluna(etapa({ is_lost: true }), inicial, { total: 120, onCarregarMais: vi.fn() }),
+    );
+    await user.click(screen.getByTestId("carregar-mais-da-etapa"));
+    rerender(coluna(etapa({ is_lost: true }), negocios(100, "s-perdido"), { total: 120, onCarregarMais: vi.fn() }));
+    expect(screen.getAllByTestId("card")).toHaveLength(100);
+    expect(screen.getByTestId("carregar-mais-da-etapa").textContent).toBe("Carregar mais (20 restantes)");
+  });
+});

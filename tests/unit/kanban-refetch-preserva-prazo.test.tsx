@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useBoard } from "@/hooks/kanban/useBoard";
+import { INTERVALO_DA_REDE_DE_SEGURANCA_MS as PRAZO, useBoard } from "@/hooks/kanban/useBoard";
 
 vi.mock("@/hooks/realtime/useRealtimeChannel", () => ({
   useRealtimeChannel: () => ({ status: "subscribed", ultimaEntrega: ultima }),
@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe("quadro mantém o prazo da releitura de segurança", () => {
-  it("redesenhos não adiam indefinidamente os 45 segundos de revogação", async () => {
+  it("redesenhos não adiam indefinidamente o prazo da releitura de segurança", async () => {
     vi.useFakeTimers();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reler = vi.spyOn(qc, "refetchQueries").mockResolvedValue(undefined);
@@ -25,7 +25,7 @@ describe("quadro mantém o prazo da releitura de segurança", () => {
     const hook = renderHook(() => useBoard("pipeline-a"), { wrapper });
     for (let i = 0; i < 4; i++) {
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync((PRAZO - 5_000) / 4);
       });
       hook.rerender();
     }
@@ -54,7 +54,7 @@ it("trocar o funil reinicia o prazo e não consulta o funil anterior", async () 
     initialProps: { id: "pipeline-a" },
   });
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(PRAZO * (2 / 3));
   });
   hook.rerender({ id: "pipeline-b" });
   await act(async () => {
@@ -62,7 +62,7 @@ it("trocar o funil reinicia o prazo e não consulta o funil anterior", async () 
   });
   expect(refetch).not.toHaveBeenCalled();
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(PRAZO - 15_000);
   });
   expect(refetch).toHaveBeenCalledExactlyOnceWith({
     queryKey: ["board", "pipeline-b"],
@@ -70,7 +70,7 @@ it("trocar o funil reinicia o prazo e não consulta o funil anterior", async () 
   });
   hook.unmount();
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(90_000);
+    await vi.advanceTimersByTimeAsync(PRAZO * 2);
   });
   expect(refetch).toHaveBeenCalledTimes(1);
   qc.clear();

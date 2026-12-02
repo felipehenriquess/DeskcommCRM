@@ -53,4 +53,16 @@ export interface BoardData {
    * dizer que há mais cards do que os que estão na mão.
    */
   truncado?: true;
+  /**
+   * O TOTAL EXATO de negócios de cada etapa (OPS-203), pelo `count` da leitura
+   * — não o tamanho de `leads`, que traz só os primeiros de cada etapa. Ausente
+   * em respostas que não recortam por etapa: aí o total é o que veio.
+   */
+  stage_counts?: Record<string, number>;
+  /**
+   * A `position_in_stage` do primeiro card que NÃO veio, por etapa — só nas
+   * etapas com card de fora. O arraste para o fim da parte carregada usa como
+   * vizinho de baixo, para não gravar uma posição depois de um card escondido.
+   */
+  stage_next?: Record<string, number>;
 }

@@ -97,7 +97,7 @@ function banco(opts: DbOpts = {}) {
   });
 }
 
-async function lerQuadro(): Promise<{
+async function lerQuadro(qs = ""): Promise<{
   status: number;
   corpo: {
     data?: {
@@ -105,12 +105,14 @@ async function lerQuadro(): Promise<{
       stages?: unknown[];
       leads?: Array<Record<string, unknown>>;
       truncado?: true;
+      stage_counts?: Record<string, number>;
+      stage_next?: Record<string, number>;
     };
   };
   headers: Headers;
 }> {
   const { GET } = await import("./route");
-  const res = await GET(new NextRequest(`http://localhost/api/v1/pipelines/${PIPE}/board`), {
+  const res = await GET(new NextRequest(`http://localhost/api/v1/pipelines/${PIPE}/board${qs}`), {
     params: Promise.resolve({ id: PIPE }),
   });
   return { status: res.status, corpo: (await res.json()) as never, headers: res.headers };
@@ -176,7 +178,7 @@ describe("GET /board — a leitura dos negócios não corta calado (#4321)", () 
   it("⭐ (a) a consulta montada filtra pela organização e pede colunas EXPLÍCITAS", async () => {
     const registro = bancoQueRegistra({ leads: [linhaCompleta("n1", 10)] });
 
-    const { status } = await lerQuadro();
+    const { status } = await lerQuadro("?per_stage=all");
     expect(status).toBe(200);
 
     const chamadas = registro.leituraDosNegocios();
@@ -221,7 +223,8 @@ describe("GET /board — a leitura dos negócios não corta calado (#4321)", () 
     );
     banco({ leads: linhas, maxRows: 1000 });
 
-    const { status, corpo } = await lerQuadro();
+    // `per_stage=all` é o funil inteiro — o que o quadro pede com filtro ativo.
+    const { status, corpo } = await lerQuadro("?per_stage=all");
     expect(status).toBe(200);
 
     const leads = corpo.data?.leads ?? [];
@@ -246,8 +249,10 @@ describe("GET /board — a leitura dos negócios não corta calado (#4321)", () 
     const { status, corpo, headers } = await lerQuadro();
     expect(status).toBe(200);
 
-    // O contrato de cima não muda: as três chaves de sempre, e mais nada.
-    expect(Object.keys(corpo.data ?? {})).toEqual(["pipeline", "stages", "leads"]);
+    // O contrato de cima: as três chaves de sempre, mais o total por etapa
+    // (OPS-203), e nada mais — sem `stage_next`, porque nenhum card ficou de fora.
+    expect(Object.keys(corpo.data ?? {})).toEqual(["pipeline", "stages", "leads", "stage_counts"]);
+    expect(corpo.data?.stage_counts).toEqual({ e1: 10 });
     expect(corpo.data?.pipeline?.id).toBe(PIPE);
     expect(corpo.data?.stages).toEqual([etapa({ id: "e1", name: "Novo", position: 1000 })]);
     expect(corpo.data?.leads).toEqual(linhas);
@@ -264,7 +269,7 @@ describe("GET /board — a leitura dos negócios não corta calado (#4321)", () 
     );
     banco({ leads: linhas, maxRows: 1000 });
 
-    const { status, corpo, headers } = await lerQuadro();
+    const { status, corpo, headers } = await lerQuadro("?per_stage=all");
     expect(status).toBe(200);
 
     // O que veio é honesto sobre si mesmo: um recorte, não o funil inteiro.
@@ -288,5 +293,114 @@ describe("GET /board — a leitura dos negócios não corta calado (#4321)", () 
     const ids = (corpo.data?.leads ?? []).map((l) => l.id);
     expect(ids).toEqual(["da-casa-1", "da-casa-2"]);
     expect(ids).not.toContain("de-fora");
+  });
+});
+
+describe("GET /board — o recorte por etapa (OPS-203, K2/K4)", () => {
+  const dozeEtapas = () => [
+    etapa({ id: "e1", name: "Novo", position: 1000 }),
+    etapa({ id: "e2", name: "Proposta", position: 2000 }),
+  ];
+  const semear = (etapaId: string, n: number, prefixo: string) =>
+    Array.from({ length: n }, (_, i) =>
+      linhaCompleta(`${prefixo}${String(i).padStart(4, "0")}`, i, { stage_id: etapaId }),
+    );
+
+  it("⭐ por padrão traz 50 por etapa e o TOTAL exato — sem o teto de 5.000", async () => {
+    const e1 = semear("e1", 3013, "a"); // o tamanho da 1ª etapa da ACG
+    const e2 = semear("e2", 7, "b");
+    banco({ stages: dozeEtapas(), leads: [...e1, ...e2], maxRows: 1000 });
+
+    const { status, corpo, headers } = await lerQuadro();
+    expect(status).toBe(200);
+
+    const leads = corpo.data?.leads ?? [];
+    expect(leads.filter((l) => l.stage_id === "e1")).toHaveLength(50);
+    expect(leads.filter((l) => l.stage_id === "e2")).toHaveLength(7);
+    expect(corpo.data?.stage_counts).toEqual({ e1: 3013, e2: 7 });
+    // Só a etapa cortada tem vizinho de fora: a posição do 51º card.
+    expect(corpo.data?.stage_next).toEqual({ e1: 50 });
+    // Cortar por etapa NÃO é truncar: o total foi provado.
+    expect(corpo.data?.truncado).toBeUndefined();
+    expect(headers.get("X-Quadro-Truncado")).toBeNull();
+  });
+
+  it("⭐ `per_stage=N` muda o corte, e valor inválido cai no padrão", async () => {
+    banco({ stages: dozeEtapas(), leads: semear("e1", 120, "a") });
+
+    const dez = await lerQuadro("?per_stage=10");
+    expect(dez.corpo.data?.leads).toHaveLength(10);
+    expect(dez.corpo.data?.stage_counts?.e1).toBe(120);
+
+    const lixo = await lerQuadro("?per_stage=abc");
+    expect(lixo.corpo.data?.leads).toHaveLength(50);
+  });
+
+  it("⭐ 'carregar mais': `stage_id` + `offset` + `limit` devolvem a página seguinte, sem repetir card", async () => {
+    const e1 = semear("e1", 120, "a");
+    banco({ stages: dozeEtapas(), leads: [...e1, ...semear("e2", 5, "b")] });
+
+    const primeira = await lerQuadro("?stage_id=e1&offset=0&limit=50");
+    const segunda = await lerQuadro("?stage_id=e1&offset=50&limit=50");
+    const terceira = await lerQuadro("?stage_id=e1&offset=100&limit=50");
+
+    const ids = (r: typeof primeira) => (r.corpo.data?.leads ?? []).map((l) => l.id);
+    expect(ids(primeira)).toHaveLength(50);
+    expect(ids(segunda)).toEqual(e1.slice(50, 100).map((l) => l.id));
+    // A última página traz o que sobra e não tem mais vizinho de fora.
+    expect(ids(terceira)).toEqual(e1.slice(100).map((l) => l.id));
+    expect(terceira.corpo.data?.stage_next).toBeUndefined();
+    expect(segunda.corpo.data?.stage_next).toEqual({ e1: 100 });
+    // Só a etapa pedida: nada da outra, e o total dela é o exato.
+    expect(ids(segunda).every((id) => String(id).startsWith("a"))).toBe(true);
+    expect(segunda.corpo.data?.stage_counts).toEqual({ e1: 120 });
+    // Soma das três páginas = a etapa inteira, sem card faltando nem repetido (K4).
+    expect(new Set([...ids(primeira), ...ids(segunda), ...ids(terceira)]).size).toBe(120);
+  });
+
+  it("`stage_id` de outra etapa/funil é 422, e não uma leitura aberta", async () => {
+    banco({ stages: dozeEtapas(), leads: semear("e1", 3, "a") });
+    const { status } = await lerQuadro("?stage_id=nao-existe");
+    expect(status).toBe(422);
+  });
+
+  it("⭐ `?lead=` de um card além do 50º vem junto — o dossiê abre", async () => {
+    const e1 = semear("e1", 80, "a");
+    banco({ stages: dozeEtapas(), leads: e1 });
+
+    const { corpo } = await lerQuadro("?lead=a0070");
+    const ids = (corpo.data?.leads ?? []).map((l) => l.id);
+    expect(ids).toHaveLength(51);
+    expect(ids).toContain("a0070");
+    expect(corpo.data?.stage_counts?.e1).toBe(80);
+  });
+
+  it("⭐ `lead_ids` devolve só esses cards (o card novo do realtime), sem totais", async () => {
+    banco({ stages: dozeEtapas(), leads: semear("e1", 80, "a") });
+
+    const { corpo } = await lerQuadro("?lead_ids=a0003,a0071,nao-existe");
+    expect((corpo.data?.leads ?? []).map((l) => l.id).sort()).toEqual(["a0003", "a0071"]);
+    expect(corpo.data?.stage_counts).toBeUndefined();
+  });
+
+  it("o total exclui o que a tela não mostra: arquivado e contato pessoal", async () => {
+    const e1 = [
+      ...semear("e1", 60, "a"),
+      linhaCompleta("arq", 1, { stage_id: "e1", status: "archived" as never }),
+      linhaCompleta("pessoal", 2, { stage_id: "e1", contact_id: "c-pessoal" }),
+      linhaCompleta("sem-contato", 3, { stage_id: "e1", contact_id: null }),
+    ];
+    banco({
+      stages: dozeEtapas(),
+      leads: e1,
+      contacts: [{ id: "c-pessoal", organization_id: ORG_ID, is_personal: true } as never],
+    });
+
+    const { corpo } = await lerQuadro("?per_stage=200");
+    const ids = (corpo.data?.leads ?? []).map((l) => l.id);
+    expect(ids).not.toContain("arq");
+    expect(ids).not.toContain("pessoal");
+    expect(ids).toContain("sem-contato"); // NOT IN não pode derrubar contato nulo
+    expect(corpo.data?.stage_counts?.e1).toBe(61);
   });
 });

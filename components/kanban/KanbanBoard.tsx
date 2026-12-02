@@ -6,6 +6,7 @@ import { useT } from "@/hooks/i18n/useT";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chaveDoQuadro, useBoard } from "@/hooks/kanban/useBoard";
+import { useCarregarMaisDaEtapa } from "@/hooks/kanban/useCarregarMaisDaEtapa";
 import { useMoveCard, type MoveArgs, type RecusaDeCampos, type RetomadaPendente } from "@/hooks/kanban/useMoveCard";
 import { useRenameStage } from "@/hooks/kanban/useRenameStage";
 import { CamposObrigatoriosDialog } from "./CamposObrigatoriosDialog";
@@ -43,6 +44,12 @@ interface KanbanBoardProps {
    * certo e morre na fronteira: o dado vem por prop e o sinal ficava para trás.
    */
   pulses?: Map<string, number>;
+  /**
+   * O total exato de cada etapa (OPS-203), quando `leads` traz só os primeiros
+   * cards dela. Quem passa `leads` de fora filtrados NÃO o passa: o total é o
+   * que sobrou do filtro. Sem `leads` de fora, vem do próprio quadro.
+   */
+  totaisPorEtapa?: Record<string, number>;
   onSelectionChange?: (ids: string[]) => void;
   /** Lead a abrir já na montagem (deep link `?lead=` — ver o dossiê abaixo). */
   leadInicial?: string | null;
@@ -114,6 +121,7 @@ export function KanbanBoard({
   pipeline: pipelineProp,
   selectedIds,
   pulses: pulsesProp,
+  totaisPorEtapa: totaisProp,
   onSelectionChange,
   leadInicial,
   hrefDoNegocio,
@@ -130,6 +138,8 @@ export function KanbanBoard({
   // — preenchido pela página sem filtro — que o `after` do arrasto é lido.
   const qc = useQueryClient();
   const renameStage = useRenameStage(pipelineId);
+  const { carregarMais, carregando: carregandoMais } = useCarregarMaisDaEtapa(pipelineId);
+  const totaisPorEtapa = useExternal ? totaisProp : queryResult.data?.stage_counts;
   // A RECUSA DE CAMPOS ABRE DIÁLOGO, não toast (issue #1536): o 422 traz em
   // `details.faltando` o que falta, o diálogo coleta, e o reenvio leva os
   // valores NA MESMA escrita que muda a etapa. O hook é o MESMO de antes —
@@ -349,12 +359,21 @@ export function KanbanBoard({
         qc
           .getQueryData<BoardData>(chaveDoQuadro(pipelineId))
           ?.leads.filter((l) => l.stage_id === destStageId) ?? null;
-      const after = proximoNaEtapaInteira(
+      const depoisNaParteCarregada = proximoNaEtapaInteira(
         before ?? null,
         destList[destination.index] ?? null,
         etapaInteira,
         draggableId,
       );
+      // Soltar no fim da parte CARREGADA de uma etapa cortada (OPS-203): o de
+      // baixo é o primeiro card que ficou de fora, cuja posição o servidor mandou
+      // (`stage_next`). Sem ela, a posição cairia depois de um card escondido.
+      const vizinhoDeFora = qc.getQueryData<BoardData>(chaveDoQuadro(pipelineId))?.stage_next?.[
+        destStageId
+      ];
+      const after =
+        depoisNaParteCarregada ??
+        (vizinhoDeFora !== undefined ? { position_in_stage: vizinhoDeFora } : null);
 
       const newPosition = midpoint(
         before?.position_in_stage ?? null,
@@ -442,6 +461,9 @@ export function KanbanBoard({
               key={stage.id}
               stage={stage}
               leads={grouped.get(stage.id) ?? []}
+              total={totaisPorEtapa?.[stage.id]}
+              onCarregarMais={() => void carregarMais(stage.id)}
+              carregandoMais={carregandoMais.has(stage.id)}
               pipelineId={pipelineId}
               ownerNames={ownerNames}
               coolingIds={coolingIds}

@@ -155,7 +155,7 @@ export function usePipelineStages(pipelineId: string | null) {
   return useQuery({
     queryKey: ["pipeline-stages", pipelineId],
     queryFn: async () =>
-      apiClient.get<{ data: { stages: Stage[] } }>(`/api/v1/pipelines/${pipelineId}/board`),
+      apiClient.get<{ data: { stages: Stage[] } }>(`/api/v1/pipelines/${pipelineId}/board?per_stage=1`),
     enabled: !!pipelineId,
     staleTime: 60_000,
   });
