@@ -177,3 +177,49 @@ describe("useBoard — um evento de realtime atualiza o card, não o funil (OPS-
     expect(get).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("useBoard — a releitura repõe o que 'Carregar mais' trouxe (OPS-203)", () => {
+  const l = (id: string, pos: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    stage_id: "a",
+    pipeline_id: PIPE,
+    position_in_stage: pos,
+    title: id,
+    status: "open",
+    ...extra,
+  });
+
+  it("⭐ relê do SERVIDOR as páginas já carregadas: o card velho do cache não é copiado", async () => {
+    const qc = makeQueryClient();
+    // Na tela: 4 cards da etapa (2 da 1ª página + 2 de 'Carregar mais'), um deles já velho.
+    qc.setQueryData(chaveDoQuadro(PIPE), {
+      pipeline: { id: PIPE },
+      stages: [{ id: "a" }],
+      leads: [l("a1", 10), l("a2", 20), l("a3", 30, { title: "VELHO" }), l("fantasma", 40)],
+      stage_counts: { a: 90 },
+      stage_next: { a: 50 },
+    });
+    get.mockReset().mockImplementation(async (url: string) => {
+      if (url.includes("stage_id=a")) {
+        // O que o servidor tem agora: o a3 editado; o "fantasma" não existe mais.
+        return { data: { pipeline: { id: PIPE }, stages: [], leads: [l("a3", 30, { title: "NOVO" }), l("a4", 40)], stage_counts: { a: 89 }, stage_next: { a: 60 } } };
+      }
+      return {
+        data: { pipeline: { id: PIPE }, stages: [{ id: "a" }], leads: [l("a1", 10), l("a2", 20)], stage_counts: { a: 89 }, stage_next: { a: 30 } },
+      };
+    });
+    const hook = renderHook(() => useBoard(PIPE), { wrapper: envolver(qc) });
+    await waitFor(() => expect(hook.result.current.isFetching).toBe(false));
+    // O quadro fresco do cache não busca; força a releitura de segurança.
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: chaveDoQuadro(PIPE), exact: true });
+    });
+
+    expect(get).toHaveBeenCalledWith(`/api/v1/pipelines/${PIPE}/board?stage_id=a&offset=2&limit=2`);
+    expect(get).toHaveBeenCalledTimes(2); // a 1ª página e UMA página de reposição
+    const d = qc.getQueryData<BoardData>(chaveDoQuadro(PIPE))!;
+    expect(d.leads.map((x) => x.id)).toEqual(["a1", "a2", "a3", "a4"]);
+    expect((d.leads[2] as unknown as { title: string }).title).toBe("NOVO");
+    expect(d.stage_next).toEqual({ a: 60 });
+  });
+});

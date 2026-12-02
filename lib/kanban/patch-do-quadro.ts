@@ -218,31 +218,47 @@ export function fundePaginaDaEtapa(
 }
 
 /**
- * A releitura (rede de segurança, mutação que invalida) traz só a primeira
- * página de cada etapa: sem isto, quem clicou "Carregar mais" veria a coluna
- * voltar a 50 cards, scroll e tudo. Os cards já carregados além da primeira
- * página são mantidos — ficam em dia pelos eventos de realtime — e o total e o
- * vizinho de fora passam a ser os do servidor.
+ * Quantos cards da etapa estão na PARTE CARREGADA — o prefixo que o servidor
+ * entregou, e que dá o `offset` do próximo "Carregar mais".
+ *
+ * Contar todo card da etapa no cache erra por um: o negócio do `?lead=` que veio
+ * além do corte (e o de um colega que caiu depois dele) está na tela sem fazer
+ * parte do prefixo, e o `offset` alto demais pularia o 51º card de verdade. Só
+ * entram os de posição ESTRITAMENTE antes do primeiro card de fora; no empate
+ * busca a mais, e a fusão descarta o repetido — nunca pula.
  */
-export function fundeNaReleitura(novo: BoardData, antigo: BoardData | undefined): BoardData {
-  if (!antigo || !novo.stage_next || !antigo.stage_counts) return novo;
-  const ids = new Set(novo.leads.map((l) => l.id));
-  const extras = antigo.leads.filter((l) => {
-    const limite = novo.stage_next?.[l.stage_id];
-    return limite !== undefined && !ids.has(l.id) && l.position_in_stage >= limite;
-  });
-  if (extras.length === 0) return novo;
-  const next = { ...novo.stage_next };
-  for (const etapa of new Set(extras.map((l) => l.stage_id))) {
-    const antes = antigo.stage_next?.[etapa];
-    if (antes === undefined) delete next[etapa];
-    else next[etapa] = antes;
+export function cardsDaParteCarregada(board: BoardData, stageId: string): number {
+  const limite = board.stage_next?.[stageId];
+  return board.leads.filter(
+    (l) => l.stage_id === stageId && (limite === undefined || l.position_in_stage < limite),
+  ).length;
+}
+
+/** Quantos cards por etapa a releitura repõe depois da primeira página. */
+const TETO_DA_REPOSICAO = 400;
+
+/**
+ * O QUE A RELEITURA TEM DE REPOR (rede de segurança, mutação que invalida).
+ *
+ * Ela traz só a primeira página de cada etapa; quem tinha clicado "Carregar
+ * mais" veria a coluna voltar a 50 cards. As páginas seguintes são BUSCADAS DE
+ * NOVO — nunca copiadas do cache antigo —, porque a rede de segurança existe
+ * justamente para curar o card que o realtime não entregou: copiar os de antes
+ * eternizaria o card velho ou fantasma. Além do teto, a coluna volta ao
+ * recorte, que é correto, só menos cômodo.
+ */
+export function paginasParaRepor(
+  novo: BoardData,
+  antigo: BoardData | undefined,
+): Array<{ stageId: string; offset: number; quantos: number }> {
+  if (!antigo || !novo.stage_next) return [];
+  const pedidos: Array<{ stageId: string; offset: number; quantos: number }> = [];
+  for (const stageId of Object.keys(novo.stage_next)) {
+    const offset = cardsDaParteCarregada(novo, stageId);
+    const quer = cardsDaParteCarregada(antigo, stageId) - offset;
+    if (quer > 0) pedidos.push({ stageId, offset, quantos: Math.min(quer, TETO_DA_REPOSICAO) });
   }
-  return {
-    ...novo,
-    leads: [...novo.leads, ...extras],
-    stage_next: Object.keys(next).length > 0 ? next : undefined,
-  };
+  return pedidos;
 }
 
 /** A conta que a rede de segurança compara: leads, maior `updated_at` e os totais. */

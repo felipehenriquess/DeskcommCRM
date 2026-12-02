@@ -4,7 +4,8 @@ import {
   aplicarEventoDeLead,
   assinaturaDoQuadro,
   fundeCardsBuscados,
-  fundeNaReleitura,
+  cardsDaParteCarregada,
+  paginasParaRepor,
   fundePaginaDaEtapa,
   moveNoTotal,
 } from "@/lib/kanban/patch-do-quadro";
@@ -159,24 +160,26 @@ describe("fundeCardsBuscados / fundePaginaDaEtapa / fundeNaReleitura", () => {
     expect(ultima.stage_next).toBeUndefined();
   });
 
-  it("⭐ a releitura preserva o que 'Carregar mais' trouxe, em vez de voltar a coluna a 50", () => {
+  it("⭐ `offset` do carregar mais: o card do `?lead=` além do corte NÃO conta (senão pula o 51º)", () => {
+    // a1, a2 no prefixo; "a71" veio pelo deep link, muito depois do `stage_next` (30).
+    const b = quadro({ leads: [card("a1", "a", 10), card("a2", "a", 20), card("a71", "a", 710)] });
+    expect(cardsDaParteCarregada(b, "a")).toBe(2);
+    // Etapa inteira na mão (sem `stage_next`): conta tudo.
+    expect(cardsDaParteCarregada(quadro({ stage_next: undefined }), "a")).toBe(2);
+  });
+
+  it("⭐ a releitura MANDA RELER as páginas que 'Carregar mais' tinha trazido — não copia o cache velho", () => {
     const antigo = quadro({
       leads: [card("a1", "a", 10), card("a2", "a", 20), card("a3", "a", 30), card("a4", "a", 40)],
       stage_next: { a: 50 },
     });
     const novo = quadro({ leads: [card("a1", "a", 10), card("a2", "a", 20)], stage_next: { a: 30 } });
-    const r = fundeNaReleitura(novo, antigo);
-    expect(r.leads.map((l) => l.id)).toEqual(["a1", "a2", "a3", "a4"]);
-    expect(r.stage_next).toEqual({ a: 50 });
-    expect(r.stage_counts).toEqual(novo.stage_counts); // o total é o do servidor
-  });
-
-  it("a releitura não ressuscita card que mudou de etapa nem mexe no funil inteiro", () => {
-    const antigo = quadro({ leads: [card("a1", "a", 10), card("a3", "a", 30)] });
-    const novo = quadro({ leads: [card("a1", "a", 10), card("a3", "b", 3)], stage_next: { a: 30 } });
-    expect(fundeNaReleitura(novo, antigo).leads.filter((l) => l.id === "a3")).toHaveLength(1);
-    const inteiro = quadro({ stage_next: undefined });
-    expect(fundeNaReleitura(inteiro, antigo)).toBe(inteiro);
+    expect(paginasParaRepor(novo, antigo)).toEqual([{ stageId: "a", offset: 2, quantos: 2 }]);
+    // Nada a repor: sem cache antigo, ou quando a coluna não tinha crescido.
+    expect(paginasParaRepor(novo, undefined)).toEqual([]);
+    expect(paginasParaRepor(novo, novo)).toEqual([]);
+    // Funil inteiro na releitura (`per_stage=all`): não há o que repor.
+    expect(paginasParaRepor(quadro({ stage_next: undefined }), antigo)).toEqual([]);
   });
 
   it("moveNoTotal ajusta a origem e o destino; mesma etapa não faz nada", () => {

@@ -10,7 +10,8 @@ import {
   aplicarEventoDeLead,
   assinaturaDoQuadro,
   fundeCardsBuscados,
-  fundeNaReleitura,
+  fundePaginaDaEtapa,
+  paginasParaRepor,
   type EventoDeLead,
 } from "@/lib/kanban/patch-do-quadro";
 
@@ -221,12 +222,33 @@ export function useBoard(
 
   const query = useQuery({
     queryKey,
-    // A releitura preserva o que "Carregar mais" já trouxe (fundeNaReleitura).
-    queryFn: async () =>
-      fundeNaReleitura(
-        await fetchBoard(pipelineId as string, leadPedido, completoRef.current),
-        qc.getQueryData<BoardData>(queryKey),
-      ),
+    queryFn: async () => {
+      let quadro = await fetchBoard(pipelineId as string, leadPedido, completoRef.current);
+      // A releitura traz só a 1ª página de cada etapa: repõe, relendo do servidor, o
+      // que "Carregar mais" já tinha trazido. Falhou no meio: fica o recorte.
+      try {
+        for (const p of paginasParaRepor(quadro, qc.getQueryData<BoardData>(queryKey))) {
+          let offset = p.offset;
+          let faltam = p.quantos;
+          while (faltam > 0) {
+            const pagina = await fetchPaginaDaEtapa(
+              pipelineId as string,
+              p.stageId,
+              offset,
+              Math.min(faltam, 200),
+            );
+            quadro = fundePaginaDaEtapa(quadro, p.stageId, pagina);
+            const vieram = pagina.leads.length;
+            if (vieram === 0 || pagina.stage_next?.[p.stageId] === undefined) break;
+            offset += vieram;
+            faltam -= vieram;
+          }
+        }
+      } catch {
+        /* a primeira página já é um quadro válido */
+      }
+      return quadro;
+    },
     enabled: ativo,
     // Com o staleTime global de 30 s (lib/query/client.ts), um quadro fresco no
     // cache seria entregue sem buscar, e o `?lead=` não chegaria à rota. A chave

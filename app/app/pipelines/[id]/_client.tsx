@@ -529,6 +529,14 @@ export function PipelinePageClient({
         leads={data?.leads ?? []}
         settings={data?.pipeline.settings}
       />
+      {/* Filtro ativo e o funil inteiro ainda a caminho (OPS-203): até ele chegar o
+          filtro roda sobre os primeiros cards de cada etapa, e "nenhum resultado"
+          seria mentira. */}
+      {filtroAtivo && visaoEfetiva !== "lista" && data?.stage_next && (
+        <p className="text-xs text-text-muted" data-testid="filtro-carregando-funil">
+          {t("Carregando…")}
+        </p>
+      )}
       {visaoEfetiva === "lista" ? (
         /**
          * ⭐ A LISTA NÃO ESPERA O QUADRO (#3172, item 4 do CR) — e é por isso
